@@ -8,18 +8,72 @@
 import Foundation
 
 enum CodeFormatter {
-    static func format(_ source: String, language: CodeLanguage) -> String {
+    static func format(
+        _ source: String,
+        language: CodeLanguage,
+        indent: String = "  ",
+        formatJSON: Bool = false
+    ) -> String {
         switch language.id {
         case "html":
-            formatMarkup(source)
+            formatMarkup(source, indent: indent)
         case "css", "javascript":
-            formatBracedCode(source)
+            formatBracedCode(source, indent: indent)
+        case "json" where formatJSON:
+            prettyJSON(source, indent: indent)
         default:
             source
         }
     }
 
-    private static func formatMarkup(_ source: String) -> String {
+    // Validate first, then change only whitespace outside strings to preserve numeric literals and key order.
+    static func prettyJSON(_ source: String, indent: String) -> String {
+        guard
+            (try? JSONSerialization.jsonObject(
+                with: Data(source.utf8),
+                options: .fragmentsAllowed
+            )) != nil
+        else {
+            return source
+        }
+        var result = ""
+        var depth = 0
+        var quoted = false
+        var escaped = false
+        var previous: Character?
+        for character in source {
+            if quoted {
+                result.append(character)
+                if escaped {
+                    escaped = false
+                } else if character == "\\" {
+                    escaped = true
+                } else if character == "\"" {
+                    quoted = false
+                }
+                previous = character
+                continue
+            }
+            if character.isWhitespace { continue }
+            let closing = character == "]" || character == "}"
+            let afterOpen = previous == "[" || previous == "{"
+            if closing { depth = max(0, depth - 1) }
+            if (closing && !afterOpen)
+                || (!closing && (afterOpen || previous == ","))
+            {
+                result += "\n" + String(repeating: indent, count: depth)
+            }
+            result.append(character)
+            if character == ":" { result += " " }
+            if character == "\"" { quoted = true }
+            if character == "[" || character == "{" { depth += 1 }
+            previous = character
+        }
+        return result
+    }
+
+    private static func formatMarkup(_ source: String, indent: String) -> String
+    {
         let normalized = source.replacingOccurrences(of: "><", with: ">\n<")
         let lines = normalized.components(separatedBy: .newlines)
         var indentLevel = 0
@@ -34,7 +88,7 @@ enum CodeFormatter {
             }
 
             formattedLines.append(
-                String(repeating: "  ", count: indentLevel) + line
+                String(repeating: indent, count: indentLevel) + line
             )
 
             if isOpeningMarkupLine(line) {
@@ -77,7 +131,9 @@ enum CodeFormatter {
         return name.isEmpty ? nil : String(name).lowercased()
     }
 
-    private static func formatBracedCode(_ source: String) -> String {
+    private static func formatBracedCode(_ source: String, indent: String)
+        -> String
+    {
         var result = ""
         var indentLevel = 0
         var pendingWhitespace = false
@@ -87,15 +143,18 @@ enum CodeFormatter {
             case "{":
                 result = result.trimmedRight + " {\n"
                 indentLevel += 1
-                result += indentation(indentLevel)
+                result += indentation(indentLevel, indent: indent)
                 pendingWhitespace = false
             case "}":
                 indentLevel = max(0, indentLevel - 1)
                 result =
-                    result.trimmedRight + "\n" + indentation(indentLevel) + "}"
+                    result.trimmedRight + "\n"
+                    + indentation(indentLevel, indent: indent) + "}"
                 pendingWhitespace = false
             case ";":
-                result = result.trimmedRight + ";\n" + indentation(indentLevel)
+                result =
+                    result.trimmedRight + ";\n"
+                    + indentation(indentLevel, indent: indent)
                 pendingWhitespace = false
             case "\n", "\t", " ":
                 pendingWhitespace = !result.hasSuffix("\n")
@@ -118,8 +177,8 @@ enum CodeFormatter {
             .joined(separator: "\n")
     }
 
-    private static func indentation(_ level: Int) -> String {
-        String(repeating: "  ", count: level)
+    private static func indentation(_ level: Int, indent: String) -> String {
+        String(repeating: indent, count: level)
     }
 }
 

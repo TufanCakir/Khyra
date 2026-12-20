@@ -128,7 +128,7 @@ private struct VersionCodeSnapshot: View {
     }
 }
 
-private struct CodeDiffView: View {
+struct CodeDiffView: View {
     let lines: [CodeDiffLine]
     let theme: EditorTheme
     let oldTitle: String

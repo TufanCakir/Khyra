@@ -67,6 +67,18 @@ struct SettingsView: View {
                 .pickerStyle(.menu)
             }
 
+            Section {
+                NavigationLink {
+                    ExtensionMarketplaceView(model: model)
+                } label: {
+                    Label(
+                        model.resolvedAppLanguageCode == "de"
+                            ? "Erweiterungen" : "Extensions",
+                        systemImage: "puzzlepiece.extension"
+                    )
+                }
+            }
+
             Section("Khyra AI") {
                 AISettingsRow(model: model)
             }

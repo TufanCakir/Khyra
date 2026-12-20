@@ -790,7 +790,8 @@
                     "NULL"
                 ],
                 "sampleCode": "",
-                "boilerplateCode": "SELECT *\nFROM users\nWHERE active = 1;",
+                "boilerplateCode":
+                    "CREATE TABLE users (\n    id INTEGER PRIMARY KEY,\n    name TEXT NOT NULL,\n    active INTEGER DEFAULT 1\n);\n\nINSERT INTO users (name, active)\nVALUES ('Mira', 1), ('Leo', 0), ('Ada', 1);\n\nSELECT id, name\nFROM users\nWHERE active = 1\nORDER BY name;",
                 "snippets": [
                     {
                         "trigger": "select",

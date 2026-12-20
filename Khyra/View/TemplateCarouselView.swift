@@ -80,7 +80,7 @@ struct TemplateCarouselView: View {
                 .tabViewStyle(
                     .page(indexDisplayMode: .never)
                 )
-                .frame(height: 188)
+                .frame(height: 228)
 
                 if pages.count > 1 {
                     pageIndicators
@@ -219,11 +219,12 @@ struct ProjectTemplateCard: View {
                 Text(template.subtitle)
                     .font(.caption)
                     .foregroundStyle(theme.secondaryText)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
                     .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 76)
+            .frame(height: 96)
             .padding(6)
             .background(
                 theme.controlBackground,

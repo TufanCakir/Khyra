@@ -16,6 +16,7 @@ struct SavedProject: Codable, Identifiable, Equatable {
     var selectedProjectItemID: UUID?
     var documents: [String: String]
     var projectItems: [ProjectItem]
+    var cursorLocation: Int?
     var savedAt: Date
 
     enum CodingKeys: String, CodingKey {
@@ -26,6 +27,7 @@ struct SavedProject: Codable, Identifiable, Equatable {
         case selectedProjectItemID
         case documents
         case projectItems
+        case cursorLocation
         case savedAt
     }
 
@@ -75,11 +77,25 @@ struct SavedProject: Codable, Identifiable, Equatable {
             [ProjectItem].self,
             forKey: .projectItems
         )
+        cursorLocation = try container.decodeIfPresent(
+            Int.self,
+            forKey: .cursorLocation
+        )
         savedAt = try container.decode(Date.self, forKey: .savedAt)
     }
 }
 
 enum ProjectStore {
+    static let draftKey = "khyra.playgroundDraft"
+    static let lastKey = "khyra.lastProject"
+
+    static var draft: SavedProject? {
+        guard let data = UserDefaults.standard.data(forKey: draftKey) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(SavedProject.self, from: data)
+    }
+
     private static let key = "khyra.savedProjects"
 
     static func loadProjects() -> [SavedProject] {
@@ -102,6 +118,9 @@ enum ProjectStore {
     }
 
     static func delete(_ project: SavedProject) {
+        for item in project.projectItems {
+            UserDefaults.standard.removeObject(forKey: "scroll.\(item.id)")
+        }
         var projects = loadProjects()
         projects.removeAll { $0.id == project.id }
         persist(projects)

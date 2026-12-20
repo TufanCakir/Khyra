@@ -5,16 +5,15 @@
 //  Created by Tufan Cakir on 31.07.26.
 //
 
-import StoreKit
 import SwiftUI
 
 struct WelcomeView: View {
     let model: EditorModel
     let navigate: (AppRoute) -> Void
     let openEditor: () -> Void
-    @Environment(\.requestReview) private var requestReview
     @State private var library = ProjectLibraryViewModel()
     @State private var activeModal: WelcomeModal?
+    @AppStorage(ProjectStore.draftKey) private var draftData = Data()
     @State private var selectedTemplate: ProjectTemplate?
 
     var body: some View {
@@ -44,7 +43,6 @@ struct WelcomeView: View {
                         library.reload()
                         activeModal = nil
                         openEditor()
-                        requestReviewAfterFirstProjectCreation()
                     },
                     onClose: {
                         activeModal = nil
@@ -147,6 +145,30 @@ struct WelcomeView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.large)
 
+                        NavigationLink {
+                            ExtensionMarketplaceView(model: model)
+                        } label: {
+                            Label(
+                                model.resolvedAppLanguageCode == "de"
+                                    ? "Erweiterungen" : "Extensions",
+                                systemImage: "puzzlepiece.extension"
+                            )
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+
+                        if !draftData.isEmpty, let draft = ProjectStore.draft {
+                            NavigationLink {
+                                PlaygroundView(draft: draft)
+                            } label: {
+                                Label(
+                                    model.resolvedAppLanguageCode == "de"
+                                        ? "Entwurf fortsetzen" : "Resume Draft",
+                                    systemImage: "clock.arrow.circlepath"
+                                )
+                                .frame(minHeight: 44)
+                            }
+                        }
+
                         Button {
                             activeModal = .playgroundTemplates
                         } label: {
@@ -178,16 +200,6 @@ struct WelcomeView: View {
         model.appStrings
     }
 
-    private func requestReviewAfterFirstProjectCreation() {
-        guard model.shouldRequestReviewAfterFirstProjectCreation() else {
-            return
-        }
-
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(650))
-            requestReview()
-        }
-    }
 }
 
 enum WelcomeModal {
@@ -535,13 +547,32 @@ struct ProjectPickerModal: View {
                                 strings: model.appStrings,
                                 isGerman: model.resolvedAppLanguageCode == "de",
                                 onOpen: {
-                                    model.loadProject(project)
+                                    if model.currentProjectID != project.id
+                                        || !model.hasActiveProject
+                                    {
+                                        if model.hasActiveProject {
+                                            model.saveProject()
+                                        }
+                                        model.loadProject(project)
+                                    }
                                     onOpen()
                                 },
                                 onRename: { name in
                                     library.rename(project, to: name)
+                                    if model.currentProjectID == project.id {
+                                        model.projectName =
+                                            name.trimmingCharacters(
+                                                in: .whitespacesAndNewlines
+                                            )
+                                    }
                                 },
                                 onDelete: {
+                                    if model.currentProjectID == project.id {
+                                        model.hasActiveProject = false
+                                        UserDefaults.standard.removeObject(
+                                            forKey: ProjectStore.lastKey
+                                        )
+                                    }
                                     library.delete(project)
                                 }
                             )

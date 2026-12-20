@@ -15,6 +15,7 @@ enum EditorAIAction: String, CaseIterable, Identifiable {
     case explain
     case improve
     case repair
+    case comment, tests, convert, custom
 
     var id: String { rawValue }
 
@@ -22,6 +23,10 @@ enum EditorAIAction: String, CaseIterable, Identifiable {
         switch self {
         case .explain: isGerman ? "Erklären" : "Explain"
         case .improve: isGerman ? "Verbessern" : "Improve"
+        case .comment: isGerman ? "Kommentieren" : "Comment"
+        case .tests: isGerman ? "Tests erstellen" : "Generate Tests"
+        case .convert: isGerman ? "Konvertieren" : "Convert"
+        case .custom: isGerman ? "Eigener Auftrag" : "Custom Request"
         case .repair: isGerman ? "Reparieren" : "Repair"
         }
     }
@@ -30,6 +35,10 @@ enum EditorAIAction: String, CaseIterable, Identifiable {
         switch self {
         case .explain: "text.magnifyingglass"
         case .improve: "wand.and.stars"
+        case .comment: "text.bubble"
+        case .tests: "checkmark.diamond"
+        case .convert: "arrow.triangle.2.circlepath"
+        case .custom: "pencil"
         case .repair: "wrench.and.screwdriver"
         }
     }
@@ -41,6 +50,9 @@ struct EditorAISelectionView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var action: EditorAIAction
+    @State private var instruction = ""
+    @State private var target = ""
+    @State private var generation: Task<Void, Never>?
     @State private var result = ""
     @State private var isGenerating = false
     @State private var errorMessage: String?
@@ -64,7 +76,39 @@ struct EditorAISelectionView: View {
                             .tag(item)
                         }
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
+                    .disabled(isGenerating)
+                    .onChange(of: action) {
+                        result = ""
+                        errorMessage = nil
+                    }
+
+                    if action == .custom {
+                        TextField(
+                            isGerman
+                                ? "Was soll sich ändern?"
+                                : "What should change?",
+                            text: $instruction,
+                            axis: .vertical
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(isGenerating)
+                        .onChange(of: instruction) { result = "" }
+                    }
+                    if action == .convert {
+                        Picker(
+                            isGerman ? "Zielsprache" : "Target Language",
+                            selection: $target
+                        ) {
+                            Text("–").tag("")
+                            ForEach(model.languageStore.languages, id: \.id) {
+                                language in
+                                Text(language.name).tag(language.name)
+                            }
+                        }
+                        .disabled(isGenerating)
+                        .onChange(of: target) { result = "" }
+                    }
 
                     SelectionCodeCard(
                         code: model.selectedCode,
@@ -97,23 +141,42 @@ struct EditorAISelectionView: View {
                         )
 
                         if action != .explain {
-                            Button {
-                                model.replaceSelectedCode(
-                                    with: sanitizedCode(result),
-                                    versionTitle:
-                                        "Vor KI-\(action.title(isGerman: true))"
-                                )
-                                dismiss()
-                            } label: {
-                                Label(
-                                    isGerman
-                                        ? "Auswahl ersetzen"
-                                        : "Replace selection",
-                                    systemImage: "checkmark.circle.fill"
-                                )
-                                .frame(maxWidth: .infinity)
+                            CodeDiffView(
+                                lines: CodeDiffEngine.compare(
+                                    old: model.selectedCode,
+                                    new: result
+                                ),
+                                theme: model.selectedTheme,
+                                oldTitle: isGerman ? "Vorher" : "Before",
+                                newTitle: isGerman ? "Nachher" : "After"
+                            )
+                            .frame(height: 230)
+                            Button(isGerman ? "Verwerfen" : "Discard") {
+                                result = ""
                             }
-                            .buttonStyle(.borderedProminent)
+                            if action == .tests || action == .convert {
+                                Button(isGerman ? "Kopieren" : "Copy") {
+                                    UIPasteboard.general.string = result
+                                }
+                            } else {
+                                Button {
+                                    model.replaceSelectedCode(
+                                        with: sanitizedCode(result),
+                                        versionTitle:
+                                            "Vor KI-\(action.title(isGerman: true))"
+                                    )
+                                    dismiss()
+                                } label: {
+                                    Label(
+                                        isGerman
+                                            ? "Auswahl ersetzen"
+                                            : "Replace selection",
+                                        systemImage: "checkmark.circle.fill"
+                                    )
+                                    .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
                         }
                     }
 
@@ -127,7 +190,14 @@ struct EditorAISelectionView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(model.selectedCode.isEmpty || isGenerating)
+                    .disabled(
+                        model.selectedCode.isEmpty || isGenerating
+                            || (action == .convert && target.isEmpty)
+                            || (action == .custom
+                                && instruction.trimmingCharacters(
+                                    in: .whitespacesAndNewlines
+                                ).isEmpty)
+                    )
                 }
                 .padding()
             }
@@ -139,6 +209,7 @@ struct EditorAISelectionView: View {
                 }
             }
         }
+        .onDisappear { generation?.cancel() }
         .preferredColorScheme(model.selectedTheme.preferredScheme)
     }
 
@@ -177,6 +248,16 @@ struct EditorAISelectionView: View {
             case .explain:
                 task =
                     "Explain this code clearly and compactly in \(isGerman ? "German" : "English")."
+            case .comment:
+                task =
+                    "Add concise comments in \(isGerman ? "German" : "English"). Return only the commented code."
+            case .tests:
+                task =
+                    "Write unit tests for this code. For Swift use Swift Testing. Return only test code."
+            case .convert:
+                task = "Translate the code to \(target). Return only code."
+            case .custom:
+                task = "\(instruction) Return only replacement code."
             case .improve:
                 task =
                     "Improve readability, safety, and modern API usage. Return only replacement code."
@@ -195,7 +276,7 @@ struct EditorAISelectionView: View {
                 }
             }
 
-            Task {
+            generation = Task {
                 defer { isGenerating = false }
                 do {
                     let session = LanguageModelSession(
@@ -213,6 +294,7 @@ struct EditorAISelectionView: View {
                             \(selectedCode)
                             """
                     )
+                    try Task.checkCancellation()
                     result =
                         action == .explain
                         ? response.content.trimmingCharacters(
@@ -220,6 +302,7 @@ struct EditorAISelectionView: View {
                         )
                         : sanitizedCode(response.content)
                 } catch {
+                    guard !Task.isCancelled else { return }
                     errorMessage =
                         isGerman
                         ? "Die KI-Aktion konnte nicht ausgeführt werden."
@@ -393,6 +476,8 @@ enum EditorWorkspacePanel: String, CaseIterable, Identifiable {
 }
 
 struct EditorLayoutCustomizationView: View {
+    @AppStorage("khyra.autoComplete") private var automatic = true
+    @AppStorage("khyra.extraKeys") private var extraKeys = ""
     @Binding var panels: [EditorWorkspacePanel]
     @Binding var showsSuggestions: Bool
     @Binding var showsDiagnostics: Bool
@@ -403,6 +488,26 @@ struct EditorLayoutCustomizationView: View {
     var body: some View {
         NavigationStack {
             List {
+                Toggle(
+                    isGerman
+                        ? "Automatische KI-Vorschläge"
+                        : "Automatic AI Suggestions",
+                    isOn: $automatic
+                )
+                Section(isGerman ? "Codezeichen" : "Code Keys") {
+                    TextField(
+                        isGerman
+                            ? "Durch Leerzeichen trennen"
+                            : "Separate with spaces",
+                        text: $extraKeys
+                    )
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    Button(
+                        isGerman
+                            ? "Automatisch je Sprache" : "Automatic by Language"
+                    ) { extraKeys = "" }
+                }
                 Section(isGerman ? "Andocken & Reihenfolge" : "Docking & Order")
                 {
                     ForEach(panels) { panel in

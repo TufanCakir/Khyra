@@ -13,8 +13,6 @@ import SwiftUI
 final class EditorModel {
     private static let selectedThemeKey = "khyra.selectedThemeID"
     private static let appLanguageKey = "khyra.appLanguageCode"
-    private static let firstProjectReviewRequestedKey =
-        "khyra.firstProjectReviewRequested"
 
     var languageStore = LanguageStore.load()
     var selectedLanguageID = "html"
@@ -199,8 +197,15 @@ final class EditorModel {
     func formatActiveDocument() {
         let formatted = CodeFormatter.format(
             activeCode.wrappedValue,
-            language: selectedLanguage
+            language: selectedLanguage,
+            indent: ExtensionLibrary.shared.indent,
+            formatJSON: ExtensionLibrary.shared.installed.contains(
+                EditorExtension.json.id
+            )
         )
+        guard formatted != activeCodeText else { return }
+        if selectedLanguage.id == "json" { saveCodeVersion(title: "JSON") }
+        editorSelectionLength = 0
         setActiveCode(formatted)
         cursorLocation = min(cursorLocation, formatted.utf16.count)
     }
@@ -312,8 +317,8 @@ final class EditorModel {
         }
     }
 
-    func saveProject() {
-        let project = SavedProject(
+    var projectSnapshot: SavedProject {
+        var project = SavedProject(
             id: currentProjectID,
             projectIdentifier: projectIdentifier,
             projectName: projectName,
@@ -323,23 +328,27 @@ final class EditorModel {
             projectItems: projectItems,
             savedAt: Date()
         )
-        ProjectStore.save(project)
+        project.cursorLocation = cursorLocation
+        return project
     }
 
-    func shouldRequestReviewAfterFirstProjectCreation() -> Bool {
-        guard
-            !UserDefaults.standard.bool(
-                forKey: Self.firstProjectReviewRequestedKey
-            )
-        else {
-            return false
-        }
+    func saveProject() {
+        ProjectStore.save(projectSnapshot)
+    }
 
-        UserDefaults.standard.set(
-            true,
-            forKey: Self.firstProjectReviewRequestedKey
-        )
-        return true
+    func saveSession(playground: Bool) {
+        guard hasActiveProject else { return }
+        if playground {
+            if let data = try? JSONEncoder().encode(projectSnapshot) {
+                UserDefaults.standard.set(data, forKey: ProjectStore.draftKey)
+            }
+        } else {
+            saveProject()
+            UserDefaults.standard.set(
+                currentProjectID.uuidString,
+                forKey: ProjectStore.lastKey
+            )
+        }
     }
 
     func loadProject(_ project: SavedProject) {
@@ -351,7 +360,12 @@ final class EditorModel {
         selectedProjectItemID = project.selectedProjectItemID
         documents = project.documents
         projectItems = project.projectItems
-        cursorLocation = 0
+        editorSelectionLength = 0
+        cursorLocation = min(
+            max(0, project.cursorLocation ?? 0),
+            activeCodeText.utf16.count
+        )
+        editorNavigationID &+= 1
         reloadVersions()
     }
 
@@ -361,6 +375,7 @@ final class EditorModel {
         }
         selectedProjectItemID = item.id
         selectedLanguageID = languageID
+        editorSelectionLength = 0
         seedDocumentsIfNeeded()
         cursorLocation = min(
             cursorLocation,
@@ -417,6 +432,7 @@ final class EditorModel {
         selectedProjectItemID = item.id
         selectedLanguageID = language.id
         setCode("", for: item.documentKey)
+        editorSelectionLength = 0
         cursorLocation = 0
         reloadVersions()
     }
@@ -781,6 +797,10 @@ final class EditorModel {
         let prefix = currentPrefix()
         guard !prefix.isEmpty else { return [] }
 
+        let extras = ExtensionLibrary.shared.suggestions(
+            language: selectedLanguage.id,
+            prefix: prefix
+        )
         let contextualSuggestions = contextualSuggestions(for: prefix)
 
         let snippetSuggestions = selectedLanguage.snippets.map { snippet in
@@ -813,7 +833,8 @@ final class EditorModel {
         }
 
         return
-            (contextualSuggestions + snippetSuggestions + userSnippetSuggestions
+            (extras + contextualSuggestions + snippetSuggestions
+            + userSnippetSuggestions
             + keywordSuggestions)
             .filter { suggestion in
                 suggestion.title.localizedCaseInsensitiveContains(prefix)
@@ -1010,7 +1031,7 @@ final class EditorModel {
         saveProject()
     }
 
-    func applyAIProjectPlan(_ plan: AIProjectPlan) {
+    func applyAIProjectPlan(_ plan: AIProjectPlan, persist: Bool = true) {
         let safeFolders = plan.folders
             .map { safeAgentItemName($0) }
             .filter { !$0.isEmpty }
@@ -1093,7 +1114,7 @@ final class EditorModel {
             editorSelectionLength = 0
         }
 
-        saveProject()
+        if persist { saveProject() }
         reloadVersions()
     }
 
@@ -1151,6 +1172,10 @@ final class EditorModel {
             trigger: trigger,
             code: codeToSave
         )
+    }
+
+    var supportsWebPreview: Bool {
+        ["html", "css", "javascript"].contains(selectedLanguage.id)
     }
 
     func webPreviewHTML() -> String {
@@ -1224,6 +1249,16 @@ final class EditorModel {
         }
 
         return source.utf16.count
+    }
+
+    var hasExactExtensionShortcut: Bool {
+        let prefix = currentPrefix()
+        guard !prefix.isEmpty else { return false }
+        return ExtensionLibrary.shared.suggestions(
+            language: selectedLanguage.id,
+            prefix: prefix
+        )
+        .contains { $0.title == prefix }
     }
 
     private func currentPrefix() -> String {

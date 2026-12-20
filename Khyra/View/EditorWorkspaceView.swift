@@ -17,7 +17,18 @@ struct EditorWorkspaceView: View {
     @State private var showConsoleSheet = false
     @State private var showCleanCodeConfirmation = false
     @State private var isEditorFocused = false
-    @State private var focusModeEnabled = false
+    @AppStorage("khyra.focus") private var focusModeEnabled = true
+    @AppStorage("khyra.wideFocus") private var wideFocus = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var completion = MobileCompletion()
+    @State private var livePreview = false
+    @State private var palette = false
+    @State private var showExtensions = false
+    @State private var nextCommand: MobileCommand?
+    private var focusBinding: Binding<Bool> {
+        sizeClass == .compact ? $focusModeEnabled : $wideFocus
+    }
+    private var focused: Bool { focusBinding.wrappedValue && isEditorFocused }
     @State private var wrapsLongLines = true
     @State private var editorFontSize: CGFloat = 15
     @State private var findRequestID = 0
@@ -64,8 +75,7 @@ struct EditorWorkspaceView: View {
                 .ignoresSafeArea()
 
             HStack(spacing: 0) {
-                if model.showNavigator && !(focusModeEnabled && isEditorFocused)
-                {
+                if model.showNavigator && !focused {
                     ProjectNavigatorView(
                         model: model,
                         strings: model.appStrings,
@@ -77,20 +87,34 @@ struct EditorWorkspaceView: View {
                 }
 
                 VStack(spacing: 0) {
-                    LanguageTabsView(
-                        languages: model.languageStore.languages,
-                        selectedLanguageID: selectedLanguageID,
-                        theme: model.selectedTheme,
-                        onSelect: model.selectLanguage
-                    )
-                    EditorHeaderView(
-                        language: model.selectedLanguage,
-                        issueCount: model.issues.count,
-                        lineCount: model.lineCount,
-                        theme: model.selectedTheme,
-                        strings: model.appStrings
-                    )
-
+                    if !focused {
+                        LanguageTabsView(
+                            languages: model.languageStore.languages,
+                            selectedLanguageID: selectedLanguageID,
+                            theme: model.selectedTheme,
+                            onSelect: model.selectLanguage
+                        )
+                        EditorHeaderView(
+                            language: model.selectedLanguage,
+                            issueCount: model.issues.count,
+                            lineCount: model.lineCount,
+                            theme: model.selectedTheme,
+                            strings: model.appStrings
+                        )
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 36).onEnded { value in
+                                if abs(value.translation.width)
+                                    > abs(value.translation.height)
+                                {
+                                    livePreview = value.translation.width < 0
+                                }
+                            }
+                        )
+                    }
+                    if livePreview && model.supportsWebPreview {
+                        LiveWebPanel(model: model, shown: $livePreview)
+                    }
                     if showsSuggestions {
                         SuggestionsBarView(
                             suggestions: model.suggestions(),
@@ -111,6 +135,7 @@ struct EditorWorkspaceView: View {
                         navigationID: model.editorNavigationID,
                         findRequestID: findRequestID,
                         onTab: {
+                            if completion.accept(model) { return true }
                             if model.advanceSnippetPlaceholder() { return true }
                             guard let suggestion = model.suggestions().first
                             else {
@@ -120,11 +145,17 @@ struct EditorWorkspaceView: View {
                             return true
                         },
                         onAIAction: openAIAction,
-                        onFocusChange: { isEditorFocused = $0 }
+                        onFocusChange: { isEditorFocused = $0 },
+                        inlineSuggestion: completion.suggestion,
+                        documentID: model.selectedProjectItemID,
+                        isGerman: model.resolvedAppLanguageCode == "de"
                     )
                     .background(model.selectedTheme.editorBackground)
 
-                    if showsInlineDiagnostics {
+                    if isEditorFocused {
+                        MobileKeyRow(model: model, completion: completion)
+                    }
+                    if showsInlineDiagnostics && !focused {
                         InlineDiagnosticsView(
                             issues: model.issues,
                             theme: model.selectedTheme,
@@ -145,7 +176,7 @@ struct EditorWorkspaceView: View {
                         )
                     }
 
-                    if !(focusModeEnabled && isEditorFocused) {
+                    if !focused {
                         if model.showConsole {
                             ConsoleView(
                                 issues: model.issues,
@@ -253,6 +284,18 @@ struct EditorWorkspaceView: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button {
+                    palette = true
+                } label: {
+                    Image(systemName: "command")
+                }
+                .accessibilityLabel(
+                    model.resolvedAppLanguageCode == "de"
+                        ? "Befehle" : "Commands"
+                )
+                .keyboardShortcut("k", modifiers: .command)
+            }
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
                     withAnimation(.snappy) {
                         model.showNavigator.toggle()
                     }
@@ -293,6 +336,15 @@ struct EditorWorkspaceView: View {
 
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Button {
+                        showExtensions = true
+                    } label: {
+                        Label(
+                            model.resolvedAppLanguageCode == "de"
+                                ? "Erweiterungen" : "Extensions",
+                            systemImage: "puzzlepiece.extension"
+                        )
+                    }
 
                     Button {
                         model.formatActiveDocument()
@@ -340,7 +392,10 @@ struct EditorWorkspaceView: View {
                         showRunPreview = true
                     } label: {
                         Label(
-                            model.appStrings.preview,
+                            model.selectedLanguage.id == "sql"
+                                ? (model.resolvedAppLanguageCode == "de"
+                                    ? "SQL ausführen" : "Run SQL")
+                                : model.appStrings.preview,
                             systemImage: "play.fill"
                         )
                     }
@@ -356,7 +411,9 @@ struct EditorWorkspaceView: View {
                         )
                     }
 
-                    Toggle(isOn: $focusModeEnabled) {
+                    Toggle("Live Preview", isOn: $livePreview)
+                        .disabled(!model.supportsWebPreview)
+                    Toggle(isOn: focusBinding) {
                         Label(
                             model.resolvedAppLanguageCode == "de"
                                 ? "Fokusmodus" : "Focus mode",
@@ -400,6 +457,44 @@ struct EditorWorkspaceView: View {
                 theme: model.selectedTheme
             )
             .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showExtensions) {
+            NavigationStack {
+                ExtensionMarketplaceView(model: model)
+                    .toolbar {
+                        Button(
+                            model.resolvedAppLanguageCode == "de"
+                                ? "Fertig" : "Done"
+                        ) { showExtensions = false }
+                    }
+            }
+        }
+        .sheet(
+            isPresented: $palette,
+            onDismiss: {
+                guard let command = nextCommand else { return }
+                nextCommand = nil
+                switch command {
+                case .search: findRequestID &+= 1
+                case .line: showGoToLine = true
+                case .format: model.formatActiveDocument()
+                case .preview: showRunPreview = true
+                case .live: livePreview.toggle()
+                case .console: showConsoleSheet = true
+                case .ai: openAIAction(.custom)
+                case .fix:
+                    if let issue = model.issues.first,
+                        !model.applyQuickFix(for: issue)
+                    {
+                        model.selectLine(for: issue)
+                        selectedAIAction = .repair
+                        showAISelection = true
+                    }
+                case .layout: showLayoutCustomization = true
+                }
+            }
+        ) {
+            CommandPalette(model: model) { nextCommand = $0 }
         }
         .sheet(isPresented: $showConsoleSheet) {
             ConsoleView(
@@ -1531,6 +1626,155 @@ private struct ProjectExportSheet: View {
 }
 
 private final class CodeEditorUIKitTextView: UITextView {
+    private let suggestionLabel = UILabel()
+    var inlineSuggestion = "" {
+        didSet {
+            guard oldValue != inlineSuggestion else { return }
+            if suggestionLabel.superview == nil {
+                suggestionLabel.isUserInteractionEnabled = false
+                suggestionLabel.isAccessibilityElement = false
+                addSubview(suggestionLabel)
+            }
+            suggestionLabel.text = String(
+                inlineSuggestion.prefix { !$0.isNewline }
+            )
+            setNeedsLayout()
+        }
+    }
+
+    private func positionSuggestion() {
+        suggestionLabel.isHidden = true
+        guard !inlineSuggestion.isEmpty, selectedRange.length == 0,
+            let position = selectedTextRange?.start
+        else { return }
+        let source = text as NSString
+        let location = selectedRange.location
+        guard
+            location == source.length
+                || (location < source.length
+                    && source.character(at: location) == 10)
+        else { return }
+        let caret = caretRect(for: position)
+        let remaining = bounds.maxX - caret.maxX - 8
+        guard remaining > 30,
+            caret.minX >= bounds.minX + textContainerInset.left
+        else { return }
+        suggestionLabel.frame = CGRect(
+            x: caret.maxX + 2,
+            y: caret.minY,
+            width: remaining,
+            height: caret.height
+        )
+        suggestionLabel.font = font
+        suggestionLabel.textColor =
+            textColor?.withAlphaComponent(0.55) ?? .secondaryLabel
+        suggestionLabel.isHidden = false
+    }
+
+    private let gutter = UIView()
+    private var lineStarts = [0]
+    private var markers: [Int: LintSeverity] = [:]
+    private var numbers: [UILabel] = []
+
+    func updateGutter(source: String, issues: [LintIssue]) {
+        if gutter.superview == nil {
+            gutter.isUserInteractionEnabled = false
+            addSubview(gutter)
+        }
+        // UIKit positions use UTF-16 offsets. Wrapped fragments share one line number.
+        let string = source as NSString
+        lineStarts = [0]
+        var offset = 0
+        while offset < string.length {
+            var end = 0
+            var contentEnd = 0
+            string.getLineStart(
+                nil,
+                end: &end,
+                contentsEnd: &contentEnd,
+                for: NSRange(location: offset, length: 0)
+            )
+            guard end > offset else { break }
+            if end > contentEnd { lineStarts.append(end) }
+            offset = end
+        }
+        markers = Dictionary(
+            issues.map { ($0.line, $0.severity) },
+            uniquingKeysWith: {
+                $0 == .error ? $0 : $1
+            }
+        )
+        let width = CGFloat(max(3, String(lineStarts.count).count) * 8 + 18)
+        if textContainerInset.left != width + 5 {
+            textContainerInset.left = width + 5
+        }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        positionSuggestion()
+        guard gutter.superview != nil, bounds.height > 0 else { return }
+        gutter.frame = CGRect(
+            x: bounds.minX,
+            y: bounds.minY,
+            width: textContainerInset.left - 5,
+            height: bounds.height
+        )
+        gutter.backgroundColor = backgroundColor
+        guard
+            let first = closestPosition(
+                to: CGPoint(x: textContainerInset.left, y: max(0, bounds.minY))
+            )
+        else { return }
+        let start = offset(from: beginningOfDocument, to: first)
+        var low = 0
+        var high = lineStarts.count
+        while low + 1 < high {
+            let mid = (low + high) / 2
+            if lineStarts[mid] <= start { low = mid } else { high = mid }
+        }
+        var used = 0
+        for line in low..<lineStarts.count {
+            guard
+                let position = position(
+                    from: beginningOfDocument,
+                    offset: lineStarts[line]
+                )
+            else { break }
+            let caret = caretRect(for: position)
+            if caret.minY > bounds.maxY { break }
+            if caret.maxY < bounds.minY { continue }
+            if used == numbers.count {
+                let label = UILabel()
+                label.font = .monospacedDigitSystemFont(
+                    ofSize: 11,
+                    weight: .medium
+                )
+                label.textAlignment = .right
+                label.isAccessibilityElement = false
+                gutter.addSubview(label)
+                numbers.append(label)
+            }
+            let label = numbers[used]
+            let marker = markers[line + 1]
+            label.text = (marker == nil ? "" : "● ") + String(line + 1)
+            label.textColor =
+                marker == .error
+                ? .systemRed
+                : marker == .warning ? .systemOrange : .secondaryLabel
+            label.frame = CGRect(
+                x: 0,
+                y: caret.minY - bounds.minY,
+                width: gutter.bounds.width - 3,
+                height: caret.height
+            )
+            label.isHidden = false
+            used += 1
+        }
+        for label in numbers.dropFirst(used) { label.isHidden = true }
+    }
+
     var onToggleComment: (() -> Void)?
     var onDuplicate: (() -> Void)?
     var onMoveLineUp: (() -> Void)?
@@ -1619,6 +1863,9 @@ struct CodeEditorTextView: UIViewRepresentable {
     let onTab: () -> Bool
     let onAIAction: (EditorAIAction) -> Void
     let onFocusChange: (Bool) -> Void
+    var inlineSuggestion = ""
+    var documentID: UUID? = nil
+    var isGerman = Locale.current.language.languageCode?.identifier == "de"
 
     func makeUIView(context: Context) -> UITextView {
         let textView = CodeEditorUIKitTextView()
@@ -1675,7 +1922,18 @@ struct CodeEditorTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ textView: UITextView, context: Context) {
+        let changedFile = context.coordinator.parent.documentID != documentID
+        if changedFile {
+            context.coordinator.recordScroll(textView)
+            textView.undoManager?.removeAllActions()
+        }
+        let changedLocale = context.coordinator.parent.isGerman != isGerman
         context.coordinator.parent = self
+        (textView as? CodeEditorUIKitTextView)?.inlineSuggestion =
+            inlineSuggestion
+        if changedLocale {
+            context.coordinator.attachKeyboardToolbar(to: textView)
+        }
         textView.backgroundColor = UIColor(theme.editorBackground)
         textView.tintColor = UIColor(theme.accent)
         textView.font = .monospacedSystemFont(
@@ -1707,7 +1965,9 @@ struct CodeEditorTextView: UIViewRepresentable {
             textView.selectedRange = requestedSelection
             textView.scrollRangeToVisible(requestedSelection)
         }
-        if context.coordinator.lastNavigationID != navigationID {
+        if context.coordinator.lastNavigationID != navigationID,
+            NSMaxRange(requestedSelection) <= textView.text.utf16.count
+        {
             textView.selectedRange = requestedSelection
             textView.scrollRangeToVisible(
                 NSRange(
@@ -1724,11 +1984,19 @@ struct CodeEditorTextView: UIViewRepresentable {
             )
             context.coordinator.lastNavigationID = navigationID
         }
+        if changedFile || !context.coordinator.didRestoreScroll {
+            context.coordinator.restoreScroll(textView)
+        }
         if context.coordinator.lastFindRequestID != findRequestID {
             textView.becomeFirstResponder()
             textView.findInteraction?.presentFindNavigator(showingReplace: true)
             context.coordinator.lastFindRequestID = findRequestID
         }
+    }
+
+    static func dismantleUIView(_ uiView: UITextView, coordinator: Coordinator)
+    {
+        coordinator.recordScroll(uiView)
     }
 
     func makeCoordinator() -> Coordinator {
@@ -1768,6 +2036,10 @@ struct CodeEditorTextView: UIViewRepresentable {
             )
         )
         applyIssueUnderlines(to: highlighted)
+        (textView as? CodeEditorUIKitTextView)?.updateGutter(
+            source: text,
+            issues: issues
+        )
         textView.attributedText = highlighted
         textView.typingAttributes = [
             .font: UIFont.monospacedSystemFont(
@@ -1777,7 +2049,7 @@ struct CodeEditorTextView: UIViewRepresentable {
             .foregroundColor: UIColor(theme.codeText),
         ]
         textView.selectedRange =
-            selectedRange.location <= highlighted.length
+            NSMaxRange(selectedRange) <= highlighted.length
             ? selectedRange : NSRange(location: highlighted.length, length: 0)
         textView.setContentOffset(contentOffset, animated: false)
     }
@@ -1822,7 +2094,9 @@ struct CodeEditorTextView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate,
+        UIGestureRecognizerDelegate
+    {
         private static let htmlSelfClosingTags: Set<String> = {
             let tagNames =
                 "area base br col embed hr img input link meta param source track wbr"
@@ -1849,12 +2123,91 @@ struct CodeEditorTextView: UIViewRepresentable {
             self.lastFindRequestID = parent.findRequestID
         }
 
+        var didRestoreScroll = false
+
+        func recordScroll(_ view: UITextView) {
+            guard let id = parent.documentID else { return }
+            UserDefaults.standard.set(
+                Double(max(0, view.contentOffset.y)),
+                forKey: "scroll.\(id)"
+            )
+        }
+
+        func restoreScroll(_ view: UITextView) {
+            didRestoreScroll = true
+            guard let id = parent.documentID else { return }
+            let y = UserDefaults.standard.double(forKey: "scroll.\(id)")
+            guard y > 0 else { return }
+            Task { @MainActor [weak self, weak view] in
+                guard let view, self?.parent.documentID == id else { return }
+                view.layoutIfNeeded()
+                view.contentOffset.y = min(
+                    CGFloat(y),
+                    max(0, view.contentSize.height - view.bounds.height)
+                )
+            }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            if let textView { recordScroll(textView) }
+        }
+
+        func scrollViewDidEndDragging(
+            _ scrollView: UIScrollView,
+            willDecelerate decelerate: Bool
+        ) {
+            if !decelerate, let textView { recordScroll(textView) }
+        }
+
         func attachPinchGesture(to textView: UITextView) {
+            let undoTap = UITapGestureRecognizer(
+                target: self,
+                action: #selector(undo)
+            )
+            undoTap.numberOfTouchesRequired = 2
+            textView.addGestureRecognizer(undoTap)
+
+            let blockTap = UITapGestureRecognizer(
+                target: self,
+                action: #selector(selectBlock(_:))
+            )
+            blockTap.numberOfTapsRequired = 2
+            blockTap.cancelsTouchesInView = false
+            blockTap.delegate = self
+            textView.addGestureRecognizer(blockTap)
             let pinch = UIPinchGestureRecognizer(
                 target: self,
                 action: #selector(handlePinch(_:))
             )
             textView.addGestureRecognizer(pinch)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer:
+                UIGestureRecognizer
+        ) -> Bool {
+            true
+        }
+
+        @objc private func selectBlock(_ gesture: UITapGestureRecognizer) {
+            guard let textView,
+                let position = textView.closestPosition(
+                    to: gesture.location(in: textView)
+                )
+            else { return }
+            let offset = textView.offset(
+                from: textView.beginningOfDocument,
+                to: position
+            )
+            guard let range = MobileEditing.block(in: textView.text, at: offset)
+            else { return }
+            Task { @MainActor [weak textView] in
+                guard let textView,
+                    NSMaxRange(range) <= textView.text.utf16.count
+                else { return }
+                textView.selectedRange = range
+            }
         }
 
         @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
@@ -1880,10 +2233,70 @@ struct CodeEditorTextView: UIViewRepresentable {
             let toolbar = UIToolbar()
             toolbar.sizeToFit()
             toolbar.items = keyboardToolbarItems()
+            for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
+                let swipe = UISwipeGestureRecognizer(
+                    target: self,
+                    action: #selector(swipeIndent(_:))
+                )
+                swipe.direction = direction
+                toolbar.addGestureRecognizer(swipe)
+            }
 
             textView.inputAccessoryView = toolbar
             keyboardToolbar = toolbar
             updateKeyboardToolbar(theme: parent.theme)
+        }
+
+        @objc private func swipeIndent(_ gesture: UISwipeGestureRecognizer) {
+            if gesture.direction == .right {
+                indentSelection()
+            } else {
+                outdentSelection()
+            }
+        }
+
+        private var repeatingMove: Task<Void, Never>?
+
+        private func arrow(_ delta: Int) -> UIBarButtonItem {
+            let button = UIButton(type: .system)
+            button.tag = delta
+            button.setImage(
+                UIImage(systemName: delta < 0 ? "arrow.left" : "arrow.right"),
+                for: .normal
+            )
+            button.accessibilityLabel =
+                delta < 0
+                ? (parent.isGerman ? "Cursor nach links" : "Cursor left")
+                : (parent.isGerman ? "Cursor nach rechts" : "Cursor right")
+            button.addAction(
+                UIAction { [weak self] _ in self?.moveCursor(by: delta) },
+                for: .touchUpInside
+            )
+            button.addGestureRecognizer(
+                UILongPressGestureRecognizer(
+                    target: self,
+                    action: #selector(repeatArrow(_:))
+                )
+            )
+            button.frame.size = CGSize(width: 32, height: 40)
+            return UIBarButtonItem(customView: button)
+        }
+
+        @objc private func repeatArrow(_ gesture: UILongPressGestureRecognizer)
+        {
+            if gesture.state == .changed { return }
+            repeatingMove?.cancel()
+            guard gesture.state == .began, let delta = gesture.view?.tag else {
+                return
+            }
+            repeatingMove = Task { @MainActor [weak self] in
+                while !Task.isCancelled,
+                    self?.textView?.isFirstResponder == true
+                {
+                    self?.moveCursor(by: delta)
+                    try? await Task.sleep(for: .milliseconds(90))
+                }
+            }
         }
 
         private func keyboardToolbarItems() -> [UIBarButtonItem] {
@@ -1894,16 +2307,8 @@ struct CodeEditorTextView: UIViewRepresentable {
                     action: #selector(dismissKeyboard)
                 ),
                 flexibleSpace(),
-                barButton(
-                    systemImage: "arrow.left",
-                    accessibilityLabel: "Cursor nach links",
-                    action: #selector(moveCursorLeft)
-                ),
-                barButton(
-                    systemImage: "arrow.right",
-                    accessibilityLabel: "Cursor nach rechts",
-                    action: #selector(moveCursorRight)
-                ),
+                arrow(-1),
+                arrow(1),
                 barButton(
                     systemImage: "arrow.right.to.line",
                     accessibilityLabel:
@@ -1929,6 +2334,9 @@ struct CodeEditorTextView: UIViewRepresentable {
         }
 
         func updateKeyboardToolbar(theme: EditorTheme) {
+            if lastLanguageID != parent.language.id {
+                keyboardToolbar?.items = keyboardToolbarItems()
+            }
             keyboardToolbar?.tintColor = UIColor(theme.accent)
             keyboardToolbar?.barStyle =
                 theme.preferredScheme == .dark ? .black : .default
@@ -1990,11 +2398,12 @@ struct CodeEditorTextView: UIViewRepresentable {
         }
 
         @objc private func indentSelection() {
+            let indent = ExtensionLibrary.shared.indent
             guard let textView else { return }
             let selection = textView.selectedRange
 
             guard selection.length > 0 else {
-                replaceSelection(in: textView, with: "  ")
+                replaceSelection(in: textView, with: indent)
                 return
             }
 
@@ -2002,13 +2411,13 @@ struct CodeEditorTextView: UIViewRepresentable {
             let lineRange = source.lineRange(for: selection)
             let selectedLines = source.substring(with: lineRange)
             var indented =
-                "  "
+                indent
                 + selectedLines.replacingOccurrences(
                     of: "\n",
-                    with: "\n  "
+                    with: "\n" + indent
                 )
             if selectedLines.hasSuffix("\n") {
-                indented.removeLast(2)
+                indented.removeLast(indent.count)
             }
 
             let addedCount = indented.utf16.count - selectedLines.utf16.count
@@ -2016,8 +2425,8 @@ struct CodeEditorTextView: UIViewRepresentable {
                 range: lineRange,
                 with: indented,
                 selection: NSRange(
-                    location: selection.location + 2,
-                    length: selection.length + max(0, addedCount - 2)
+                    location: selection.location + indent.count,
+                    length: selection.length + max(0, addedCount - indent.count)
                 ),
                 in: textView
             )
@@ -2300,7 +2709,8 @@ struct CodeEditorTextView: UIViewRepresentable {
             guard
                 let position = textView.position(
                     from: anchor,
-                    offset: offset
+                    in: offset < 0 ? .left : .right,
+                    offset: 1
                 )
             else {
                 return
@@ -2410,7 +2820,9 @@ struct CodeEditorTextView: UIViewRepresentable {
             var removals: [Int] = []
             let transformedLines = lines.map { line in
                 let removal: Int
-                if line.hasPrefix("  ") {
+                if line.hasPrefix(ExtensionLibrary.shared.indent) {
+                    removal = ExtensionLibrary.shared.indent.count
+                } else if line.hasPrefix("  ") {
                     removal = 2
                 } else if line.hasPrefix(" ") || line.hasPrefix("\t") {
                     removal = 1
@@ -2574,20 +2986,14 @@ struct CodeEditorTextView: UIViewRepresentable {
             UIMenu(
                 title: "Khyra AI",
                 image: UIImage(systemName: "apple.intelligence"),
-                children: [
+                children: EditorAIAction.allCases.map { action in
                     UIAction(
-                        title: "Erklären",
-                        image: UIImage(systemName: "text.magnifyingglass")
-                    ) { [weak self] _ in self?.performAIAction(.explain) },
-                    UIAction(
-                        title: "Verbessern",
-                        image: UIImage(systemName: "wand.and.stars")
-                    ) { [weak self] _ in self?.performAIAction(.improve) },
-                    UIAction(
-                        title: "Reparieren",
-                        image: UIImage(systemName: "wrench.and.screwdriver")
-                    ) { [weak self] _ in self?.performAIAction(.repair) },
-                ]
+                        title: action.title(isGerman: parent.isGerman),
+                        image: UIImage(systemName: action.systemImage)
+                    ) { [weak self] _ in
+                        self?.performAIAction(action)
+                    }
+                }
             )
         }
 
@@ -2631,7 +3037,7 @@ struct CodeEditorTextView: UIViewRepresentable {
             let actions = symbols.map { symbol in
                 UIAction(title: symbol) { [weak self] _ in
                     guard let self, let textView = self.textView else { return }
-                    self.replaceSelection(in: textView, with: symbol)
+                    textView.insertText(symbol)
                 }
             }
             let item = UIBarButtonItem(
@@ -2715,6 +3121,8 @@ struct CodeEditorTextView: UIViewRepresentable {
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
+            recordScroll(textView)
+            repeatingMove?.cancel()
             parent.onFocusChange(false)
         }
 
@@ -2737,6 +3145,34 @@ struct CodeEditorTextView: UIViewRepresentable {
             shouldChangeTextIn range: NSRange,
             replacementText: String
         ) -> Bool {
+            if replacementText == " ", range.length == 0,
+                textView.markedTextRange == nil,
+                ExtensionLibrary.shared.installed.contains(
+                    EditorExtension.corrections.id
+                )
+            {
+                let source = textView.text as NSString
+                let start = source.lineRange(for: range).location
+                let prefix = NSRange(
+                    location: start,
+                    length: range.location - start
+                )
+                if let corrected = ExtensionLibrary.shared.correction(
+                    line: source.substring(with: prefix),
+                    language: parent.language.id
+                ) {
+                    replace(
+                        range: prefix,
+                        with: corrected,
+                        selection: NSRange(
+                            location: start + corrected.utf16.count,
+                            length: 0
+                        ),
+                        in: textView
+                    )
+                    return false
+                }
+            }
             if let pairedInsertion = pairedInsertion(
                 for: replacementText,
                 in: textView,
@@ -2796,7 +3232,7 @@ struct CodeEditorTextView: UIViewRepresentable {
             )
             let extraIndent =
                 previousCharacter(in: source, cursorLocation: range.location)
-                    == "{" ? "  " : ""
+                    == "{" ? ExtensionLibrary.shared.indent : ""
             let insertion = "\n\(lineIndent)\(extraIndent)"
             return (insertion, insertion.utf16.count)
         }

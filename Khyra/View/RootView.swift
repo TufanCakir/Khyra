@@ -10,6 +10,7 @@ import WebKit
 
 struct RootView: View {
     @State private var editorModel: EditorModel
+    @State private var restored = false
     @State private var navigationPath: [AppRoute] = []
     @State private var selectedTab: AppTab = .home
 
@@ -25,6 +26,26 @@ struct RootView: View {
             documentationTab
             settingsTab
         }
+        .onAppear {
+            guard !restored else { return }
+            restored = true
+            guard !editorModel.hasActiveProject,
+                let id = UserDefaults.standard.string(
+                    forKey: ProjectStore.lastKey
+                ),
+                let project = ProjectStore.loadProjects().first(where: {
+                    $0.id.uuidString == id
+                })
+            else { return }
+            editorModel.loadProject(project)
+            selectedTab = .editor
+        }
+        .onChange(of: selectedTab) { _, tab in
+            if tab == .home && editorModel.hasActiveProject {
+                editorModel.saveSession(playground: false)
+            }
+        }
+        .modifier(SessionSaving(model: editorModel, playground: false))
         .tint(editorModel.selectedTheme.accent)
         .preferredColorScheme(
             editorModel.selectedTheme.preferredScheme
@@ -229,15 +250,118 @@ enum AppRoute: Hashable {
 // MARK: - Web Preview
 
 struct WebPreviewScreen: View {
+    @State private var width = 0
+    @State private var output: String?
+    @State private var logs: [String] = []
     let model: EditorModel
 
     var body: some View {
-        HTMLPreviewWebView(
-            html: model.webPreviewHTML()
+        Group {
+            switch model.selectedLanguage.id {
+            case "sql", "json":
+                if let output {
+                    ScrollView([.horizontal, .vertical]) {
+                        Text(verbatim: output)
+                            .font(.system(.body, design: .monospaced))
+                            .textSelection(.enabled)
+                            .padding()
+                    }
+                } else {
+                    ProgressView()
+                }
+            case "markdown":
+                ScrollView {
+                    Text(
+                        (try? AttributedString(
+                            markdown: model.activeCodeText,
+                            options: .init(
+                                interpretedSyntax:
+                                    .inlineOnlyPreservingWhitespace
+                            )
+                        ))
+                            ?? AttributedString(model.activeCodeText)
+                    )
+                    .textSelection(.enabled)
+                    .padding()
+                }
+                .environment(\.openURL, OpenURLAction { _ in .discarded })
+            case "html", "css", "javascript":
+                webContent
+            default:
+                ContentUnavailableView(
+                    model.selectedLanguage.name,
+                    systemImage: "terminal",
+                    description: Text(
+                        model.resolvedAppLanguageCode == "de"
+                            ? "Für diese Sprache ist keine lokale Laufzeit eingebaut."
+                            : "No local runtime is installed for this language."
+                    )
+                )
+            }
+        }
+        .task(id: model.activeCodeText) {
+            let code = model.activeCodeText
+            let language = model.selectedLanguage.id
+            guard language == "sql" || language == "json" else { return }
+            output = nil
+            let value = await Task.detached {
+                if language == "sql" { return LocalSQL.run(code) }
+                do {
+                    let object = try JSONSerialization.jsonObject(
+                        with: Data(code.utf8),
+                        options: .fragmentsAllowed
+                    )
+                    let data = try JSONSerialization.data(
+                        withJSONObject: object,
+                        options: [
+                            .prettyPrinted, .sortedKeys, .fragmentsAllowed,
+                        ]
+                    )
+                    return String(decoding: data, as: UTF8.self)
+                } catch { return error.localizedDescription }
+            }.value
+            if !Task.isCancelled { output = value }
+        }
+        .navigationTitle(
+            model.selectedLanguage.id == "sql"
+                ? "SQLite" : model.appStrings.preview
         )
-        .background(model.selectedTheme.background)
-        .navigationTitle(model.appStrings.preview)
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var webContent: some View {
+        VStack {
+            Picker("Viewport", selection: $width) {
+                Text("Auto").tag(0)
+                Text("320").tag(320)
+                Text("768").tag(768)
+                Text("1024").tag(1024)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            GeometryReader { proxy in
+                ScrollView(.horizontal) {
+                    HTMLPreviewWebView(html: model.webPreviewHTML()) { line in
+                        logs = Array((logs + [line]).suffix(60))
+                    }
+                    .frame(
+                        width: width == 0 ? proxy.size.width : CGFloat(width),
+                        height: proxy.size.height
+                    )
+                }
+            }
+            if !logs.isEmpty {
+                ScrollView {
+                    Text(verbatim: logs.joined(separator: "\n"))
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 160)
+                .padding(.horizontal)
+            }
+        }
+        .background(model.selectedTheme.background)
     }
 }
 
@@ -245,14 +369,54 @@ struct WebPreviewScreen: View {
 
 struct HTMLPreviewWebView: UIViewRepresentable {
     let html: String
+    var onLog: ((String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(html: html)
+        Coordinator(html: html, onLog: onLog)
     }
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
 
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        let restrict = """
+            for (const key of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) {
+              Object.defineProperty(window, key, {value: undefined, configurable: false});
+            }
+            """
+        configuration.userContentController.addUserScript(
+            WKUserScript(
+                source: restrict,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            )
+        )
+
+        if onLog != nil {
+            let controller = configuration.userContentController
+            controller.add(context.coordinator, name: "khyraConsole")
+            let script = """
+                (() => {
+                  let count = 0;
+                  const send = (...args) => {
+                    if (count++ < 100) window.webkit.messageHandlers.khyraConsole.postMessage(args.map(String).join(' ').slice(0, 1000));
+                  };
+                  for (const level of ['log', 'info', 'warn', 'error']) {
+                    const original = console[level].bind(console);
+                    console[level] = (...args) => { original(...args); send(level, ...args); };
+                  }
+                  window.addEventListener('error', event => send(event.message));
+                })();
+                """
+            controller.addUserScript(
+                WKUserScript(
+                    source: script,
+                    injectionTime: .atDocumentStart,
+                    forMainFrameOnly: true
+                )
+            )
+        }
         configuration.defaultWebpagePreferences
             .allowsContentJavaScript = true
 
@@ -261,14 +425,12 @@ struct HTMLPreviewWebView: UIViewRepresentable {
             configuration: configuration
         )
 
+        webView.navigationDelegate = context.coordinator
         webView.isOpaque = true
         webView.backgroundColor = .white
         webView.scrollView.backgroundColor = .white
 
-        webView.loadHTMLString(
-            html,
-            baseURL: nil
-        )
+        webView.loadHTMLString(Self.offlineHTML(html), baseURL: nil)
 
         return webView
     }
@@ -283,16 +445,47 @@ struct HTMLPreviewWebView: UIViewRepresentable {
 
         context.coordinator.lastHTML = html
 
-        webView.loadHTMLString(
-            html,
-            baseURL: nil
-        )
+        webView.loadHTMLString(Self.offlineHTML(html), baseURL: nil)
     }
 
-    final class Coordinator {
-        var lastHTML: String
+    static func offlineHTML(_ source: String) -> String {
+        // Set the policy before parsing any project markup or running project scripts.
+        let policy = """
+            <!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
+            <meta http-equiv="x-dns-prefetch-control" content="off">
+            """
+        return policy + source
+    }
 
-        init(html: String) {
+    final class Coordinator: NSObject, WKScriptMessageHandler,
+        WKNavigationDelegate
+    {
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction
+        ) async -> WKNavigationActionPolicy {
+            guard navigationAction.targetFrame?.isMainFrame == true,
+                navigationAction.request.url?.absoluteString == "about:blank",
+                navigationAction.navigationType == .other
+            else { return .cancel }
+            return .allow
+        }
+
+        var lastHTML: String
+        let onLog: ((String) -> Void)?
+
+        func userContentController(
+            _ userContentController: WKUserContentController,
+            didReceive message: WKScriptMessage
+        ) {
+            guard message.frameInfo.isMainFrame,
+                let text = message.body as? String
+            else { return }
+            onLog?(String(text.prefix(1000)))
+        }
+
+        init(html: String, onLog: ((String) -> Void)?) {
+            self.onLog = onLog
             self.lastHTML = html
         }
     }
