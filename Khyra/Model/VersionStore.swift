@@ -73,6 +73,10 @@ enum VersionStore {
         persist(versionsByDocument)
     }
 
+    static func history(for project: UUID) -> [String: [CodeVersion]] {
+        allVersions().filter { $0.key.hasPrefix(project.uuidString + "|") }
+    }
+
     private static func allVersions() -> [String: [CodeVersion]] {
         guard let data = UserDefaults.standard.data(forKey: key),
             let versions = try? JSONDecoder().decode(

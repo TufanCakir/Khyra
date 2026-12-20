@@ -7,177 +7,255 @@
 
 import SwiftUI
 
-enum CodeLinter {
+nonisolated enum CodeLinter {
     private static let htmlSelfClosingTags: Set<String> = {
         let tagNames =
             "area base br col embed hr img input link meta param source track wbr"
         return Set(tagNames.split(separator: " ").map(String.init))
     }()
 
-    static func lint(_ source: String, language: CodeLanguage) -> [LintIssue] {
-        var issues = commonIssues(in: source)
-
-        switch language.id {
-        case "html":
-            issues.append(contentsOf: htmlIssues(in: source))
-        case "css":
-            issues.append(contentsOf: cssIssues(in: source))
-        case "javascript":
-            issues.append(contentsOf: javascriptIssues(in: source))
-        default:
-            break
-        }
-
-        return issues.sorted { $0.line < $1.line }
+    static func lint(
+        _ source: String,
+        language: CodeLanguage,
+        german: Bool = false
+    ) -> [LintIssue] {
+        lint(source, id: language.id, german: german)
     }
 
-    private static func commonIssues(in source: String) -> [LintIssue] {
+    static func lint(_ source: String, id: String, german: Bool) -> [LintIssue]
+    {
+        if id == "html" { return htmlIssues(source, german: german) }
+        guard id != "markdown" else { return [] }
         var issues: [LintIssue] = []
-        let pairs: [(Character, Character)] = [
-            ("(", ")"), ("[", "]"), ("{", "}"),
-        ]
-
-        for pair in pairs {
-            let openCount = source.filter { $0 == pair.0 }.count
-            let closeCount = source.filter { $0 == pair.1 }.count
-            if openCount != closeCount {
-                let line = lineOfLastOccurrence(pair.0, in: source)
-                let message =
-                    openCount > closeCount
-                    ? "Missing closing '\(pair.1)' for '\(pair.0)'."
-                    : "Extra closing '\(pair.1)' without matching '\(pair.0)'."
-                issues.append(
-                    LintIssue(line: line, severity: .error, message: message)
-                )
-            }
-        }
-
-        let doubleQuoteCount = source.filter { $0 == "\"" }.count
-        let singleQuoteCount = source.filter { $0 == "'" }.count
-        if !doubleQuoteCount.isMultiple(of: 2) {
-            issues.append(
-                LintIssue(
-                    line: lineOfLastOccurrence("\"", in: source),
-                    severity: .error,
-                    message: "Unclosed double quote. Add a matching \"."
-                )
-            )
-        }
-        if !singleQuoteCount.isMultiple(of: 2) {
-            issues.append(
-                LintIssue(
-                    line: lineOfLastOccurrence("'", in: source),
-                    severity: .error,
-                    message: "Unclosed single quote. Add a matching '."
-                )
-            )
-        }
-
-        return issues
-    }
-
-    private static func htmlIssues(in source: String) -> [LintIssue] {
-        var issues: [LintIssue] = []
-        var stack: [(name: String, line: Int)] = []
-        let lines = source.components(separatedBy: .newlines)
-        let pattern = "<(/?)([A-Za-z][A-Za-z0-9-]*)([^>]*)>"
-        let unterminatedPattern = "<([A-Za-z][A-Za-z0-9-]*)(?:\\s[^<>]*)?$"
-        guard let expression = try? NSRegularExpression(pattern: pattern) else {
-            return issues
-        }
-        let unterminatedExpression = try? NSRegularExpression(
-            pattern: unterminatedPattern
-        )
-
-        for (index, line) in lines.enumerated() {
-            let nsLine = line as NSString
-            let range = NSRange(location: 0, length: nsLine.length)
-            if let match = unterminatedExpression?.firstMatch(
-                in: line,
-                range: range
-            ) {
-                let name = nsLine.substring(with: match.range(at: 1))
-                    .lowercased()
-                issues.append(
-                    LintIssue(
-                        line: index + 1,
-                        column: NSMaxRange(match.range(at: 0)) + 1,
-                        severity: .error,
-                        message: "Missing '>' after <\(name)."
+        let pairs: [Character: Character] = ["(": ")", "[": "]", "{": "}"]
+        var stack: [(Character, Int)] = []
+        var quote: Character?
+        var quoteLine = 0
+        var escaped = false
+        var blockComment = false
+        for (index, raw) in source.split(
+            omittingEmptySubsequences: false,
+            whereSeparator: \.isNewline
+        ).enumerated() {
+            let line = index + 1
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            if quote == nil && !blockComment {
+                if id == "javascript" && trimmed.hasPrefix("var ") {
+                    issues.append(
+                        LintIssue(
+                            line: line,
+                            severity: .warning,
+                            message: german
+                                ? "Verwende „let“ oder „const“ statt „var“."
+                                : "Use let or const instead of var.",
+                            fix: .variable
+                        )
                     )
-                )
-                if !htmlSelfClosingTags.contains(name) {
-                    stack.append((name, index + 1))
+                }
+                if id == "css", trimmed.contains(":"), !trimmed.hasSuffix(";"),
+                    !trimmed.hasSuffix("{"),
+                    !trimmed.hasSuffix("}"), !trimmed.hasSuffix("*/")
+                {
+                    issues.append(
+                        LintIssue(
+                            line: line,
+                            severity: .warning,
+                            message: german
+                                ? "Semikolon am Ende der CSS-Deklaration ergänzen."
+                                : "End the CSS declaration with a semicolon.",
+                            fix: .append(";")
+                        )
+                    )
                 }
             }
-            expression.enumerateMatches(in: line, range: range) { match, _, _ in
-                guard let match else { return }
-                let closing = nsLine.substring(with: match.range(at: 1)) == "/"
-                let name = nsLine.substring(with: match.range(at: 2))
-                    .lowercased()
-                let fullTag = nsLine.substring(with: match.range(at: 0))
-                guard !htmlSelfClosingTags.contains(name),
-                    !fullTag.hasSuffix("/>")
-                else { return }
-
-                if closing {
-                    if stack.last?.name == name {
+            var cursor = raw.startIndex
+            while cursor < raw.endIndex {
+                let c = raw[cursor]
+                cursor = raw.index(after: cursor)
+                let next: Character? = cursor < raw.endIndex ? raw[cursor] : nil
+                if blockComment {
+                    if c == "*" && next == "/" {
+                        blockComment = false
+                        cursor = raw.index(after: cursor)
+                    }
+                    continue
+                }
+                if let delimiter = quote {
+                    if escaped {
+                        escaped = false
+                    } else if c == "\\" {
+                        escaped = true
+                    } else if c == delimiter {
+                        quote = nil
+                    }
+                    continue
+                }
+                if (id == "python" && c == "#")
+                    || (id == "sql" && c == "-" && next == "-")
+                    || (id != "python" && id != "sql" && c == "/"
+                        && next == "/")
+                {
+                    break
+                }
+                if c == "/" && next == "*" && id != "python" {
+                    blockComment = true
+                    cursor = raw.index(after: cursor)
+                    continue
+                }
+                if c == "\"" || c == "'"
+                    || (id == "javascript" && c == "\u{60}")
+                {
+                    quote = c
+                    quoteLine = line
+                } else if let end = pairs[c] {
+                    stack.append((end, line))
+                } else if ")]}".contains(c) {
+                    if stack.last?.0 == c {
                         stack.removeLast()
                     } else {
-                        let message =
-                            "Unexpected </\(name)>. Add matching <\(name)> before it or remove the closing tag."
                         issues.append(
                             LintIssue(
-                                line: index + 1,
+                                line: line,
                                 severity: .error,
-                                message: message
+                                message: german
+                                    ? "Unerwartete Klammer „\(c)“."
+                                    : "Unexpected closing bracket ‘\(c)’."
                             )
                         )
+                        _ = stack.popLast()
                     }
-                } else {
-                    stack.append((name, index + 1))
                 }
             }
+            escaped = false
         }
-
-        for tag in stack.suffix(3) {
-            let message =
-                "Missing closing tag </\(tag.name)> for <\(tag.name)>."
+        if let quote {
             issues.append(
-                LintIssue(line: tag.line, severity: .error, message: message)
+                LintIssue(
+                    line: quoteLine,
+                    severity: .error,
+                    message: german
+                        ? "Schließendes Zeichen „\(quote)“ fehlt."
+                        : "Missing closing ‘\(quote)’."
+                )
+            )
+        } else if let (token, line) = stack.last {
+            issues.append(
+                LintIssue(
+                    line: line,
+                    severity: .error,
+                    message: german
+                        ? "Schließende Klammer „\(token)“ fehlt."
+                        : "Missing closing ‘\(token)’.",
+                    fix: .append(String(token))
+                )
             )
         }
-
-        return issues
+        var seen = Set<String>()
+        return issues.filter { seen.insert($0.id).inserted }.sorted {
+            $0.line < $1.line
+        }
     }
 
-    private static func cssIssues(in source: String) -> [LintIssue] {
-        source.components(separatedBy: .newlines).enumerated().compactMap {
-            index,
-            rawLine in
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard line.contains(":"), !line.hasSuffix(";"), !line.hasSuffix("{")
-            else { return nil }
-            return LintIssue(
-                line: index + 1,
-                severity: .warning,
-                message: "CSS declaration should end with ';'."
-            )
-        }
-    }
+    // Consume an incomplete tag in source order, as if its missing delimiter existed.
+    private static let tags = try? NSRegularExpression(
+        pattern:
+            #"(?is)<!--.*?(?:-->|\z)|<(script|style)\b[^>]*>.*?</\1\s*>|<(/?)([a-z][a-z0-9:-]*)(?:"[^"]*"|'[^']*'|[^<>"'])*?(>|(?=<|\z))"#
+    )
 
-    private static func javascriptIssues(in source: String) -> [LintIssue] {
-        source.components(separatedBy: .newlines).enumerated().compactMap {
-            index,
-            rawLine in
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard line.hasPrefix("var ") else { return nil }
-            return LintIssue(
-                line: index + 1,
-                severity: .warning,
-                message: "Avoid 'var'. Use 'let' or 'const' instead."
+    private static func htmlIssues(_ source: String, german: Bool)
+        -> [LintIssue]
+    {
+        var stack: [(name: String, line: Int)] = []
+        var result: [LintIssue] = []
+        let text = source as NSString
+        var line = 1
+        var lineStart = 0
+        var lineEnd = 0
+        func advance(to offset: Int) {
+            while lineEnd <= offset && lineEnd < text.length {
+                if lineEnd > 0 { line += 1 }
+                lineStart = lineEnd
+                lineEnd = NSMaxRange(
+                    text.lineRange(for: NSRange(location: lineStart, length: 0))
+                )
+            }
+        }
+        tags?.enumerateMatches(
+            in: source,
+            range: NSRange(location: 0, length: text.length)
+        ) { match, _, _ in
+            guard let match, match.range(at: 3).location != NSNotFound else {
+                return
+            }
+            advance(to: match.range.location)
+            let tagLine = line
+            let tagColumn = match.range.location - lineStart + 1
+            let name = text.substring(with: match.range(at: 3)).lowercased()
+            let closing = match.range(at: 2).length > 0
+            let full = text.substring(with: match.range).trimmingCharacters(
+                in: .whitespacesAndNewlines
+            )
+            if match.range(at: 4).length == 0 {
+                let end = match.range.location + full.utf16.count
+                advance(to: end - 1)
+                result.append(
+                    LintIssue(
+                        line: line,
+                        column: end - lineStart + 1,
+                        severity: .error,
+                        message: german
+                            ? "Das schließende Zeichen „>“ fehlt."
+                            : "Missing closing ‘>’.",
+                        fix: .delimiter
+                    )
+                )
+            }
+            if htmlSelfClosingTags.contains(name) || full.hasSuffix("/>") {
+                return
+            }
+            if !closing {
+                stack.append((name, tagLine))
+            } else if stack.last?.name == name {
+                stack.removeLast()
+            } else if let index = stack.lastIndex(where: { $0.name == name }) {
+                if let missing = stack.last {
+                    result.append(
+                        LintIssue(
+                            line: tagLine,
+                            column: tagColumn,
+                            severity: .error,
+                            message: german
+                                ? "Vor </\(name)> fehlt </\(missing.name)>."
+                                : "Missing </\(missing.name)> before </\(name)>."
+                        )
+                    )
+                }
+                stack.removeSubrange(index...)
+            } else {
+                result.append(
+                    LintIssue(
+                        line: tagLine,
+                        column: tagColumn,
+                        severity: .error,
+                        message: german
+                            ? "Kein öffnendes Tag für </\(name)>."
+                            : "No opening tag for </\(name)>."
+                    )
+                )
+            }
+        }
+        if let missing = stack.last {
+            result.append(
+                LintIssue(
+                    line: missing.line,
+                    severity: .error,
+                    message: german
+                        ? "Schließendes Tag </\(missing.name)> fehlt."
+                        : "Missing closing tag </\(missing.name)>."
+                )
             )
         }
+        return result
     }
 
     static func applyingQuickFix(
@@ -185,81 +263,60 @@ enum CodeLinter {
         to source: String,
         language: CodeLanguage
     ) -> String? {
-        var lines = source.components(separatedBy: .newlines)
-        guard !lines.isEmpty else { return nil }
-        let index = min(max(issue.line - 1, 0), lines.count - 1)
-
-        if issue.message.contains("CSS declaration should end") {
-            lines[index] =
-                lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
-                + ";"
-            return lines.joined(separator: "\n")
-        }
-        if issue.message.contains("Avoid 'var'") {
-            lines[index] = lines[index].replacingOccurrences(
-                of: "var ",
-                with: "let ",
-                options: .anchored
+        guard let fix = issue.fix else { return nil }
+        let text = source as NSString
+        var start = 0
+        var end = 0
+        var contentEnd = 0
+        for _ in 1...max(1, issue.line) {
+            guard end < text.length else { return nil }
+            start = end
+            text.getLineStart(
+                nil,
+                end: &end,
+                contentsEnd: &contentEnd,
+                for: NSRange(location: start, length: 0)
             )
-            return lines.joined(separator: "\n")
         }
-        if language.id == "html",
-            issue.message.hasPrefix("Missing '>' after <")
-        {
-            let nsLine = lines[index] as NSString
-            let insertion = min(max(issue.column - 1, 0), nsLine.length)
-            lines[index] = nsLine.replacingCharacters(
-                in: NSRange(location: insertion, length: 0),
+        let range = NSRange(location: start, length: contentEnd - start)
+        let line = text.substring(with: range)
+        switch fix {
+        case .delimiter:
+            let index = start + issue.column - 1
+            guard index >= start, index <= contentEnd, language.id == "html"
+            else { return nil }
+            return text.replacingCharacters(
+                in: NSRange(location: index, length: 0),
                 with: ">"
             )
-            return lines.joined(separator: "\n")
+        case .variable:
+            guard let token = line.range(of: "var ") else { return nil }
+            return text.replacingCharacters(
+                in: range,
+                with: line.replacingCharacters(in: token, with: "let ")
+            )
+        case .append(let token):
+            return text.replacingCharacters(in: range, with: line + token)
         }
-        if let token = missingToken(in: issue.message) {
-            lines[index].append(token)
-            return lines.joined(separator: "\n")
-        }
-        if language.id == "html",
-            let start = issue.message.range(of: "Missing closing tag </"),
-            let end = issue.message[start.upperBound...].firstIndex(of: ">")
-        {
-            let name = issue.message[start.upperBound..<end]
-            lines[index].append("</\(name)>")
-            return lines.joined(separator: "\n")
-        }
-        return nil
-    }
-
-    private static func missingToken(in message: String) -> String? {
-        guard message.hasPrefix("Missing closing '") else { return nil }
-        let remainder = message.dropFirst("Missing closing '".count)
-        guard let quote = remainder.firstIndex(of: "'") else { return nil }
-        return String(remainder[..<quote])
-    }
-
-    private static func lineOfLastOccurrence(
-        _ character: Character,
-        in source: String
-    ) -> Int {
-        var line = 1
-        var currentLine = 1
-        for value in source {
-            if value == character { line = currentLine }
-            if value == "\n" { currentLine += 1 }
-        }
-        return line
     }
 }
 
-struct LintIssue: Identifiable, Equatable {
+nonisolated enum LintFix: Equatable {
+    case delimiter, variable
+    case append(String)
+}
+
+nonisolated struct LintIssue: Identifiable, Equatable {
     let line: Int
     var column: Int = 1
     let severity: LintSeverity
     let message: String
+    var fix: LintFix? = nil
 
     var id: String { "\(line)-\(column)-\(severity)-\(message)" }
 }
 
-enum LintSeverity: Equatable {
+nonisolated enum LintSeverity: Equatable {
     case error
     case warning
 
@@ -270,7 +327,7 @@ enum LintSeverity: Equatable {
         }
     }
 
-    func color(in theme: EditorTheme) -> Color {
+    @MainActor func color(in theme: EditorTheme) -> Color {
         switch self {
         case .error: theme.error
         case .warning: theme.warning

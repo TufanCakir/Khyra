@@ -10,8 +10,19 @@ import SQLite3
 
 // A fresh database per run keeps editor scripts separate from saved projects.
 nonisolated enum LocalSQL {
+    struct Table: Sendable {
+        let headers: [String]
+        var rows: [[String]]
+    }
+
+    struct Result: Sendable {
+        var tables: [Table] = []
+        var message: String = ""
+    }
+
     private final class Output {
-        var lines: [String] = []
+        var tables: [Table] = []
+        var rowCount = 0
         var remainingSteps = 2_000
         var characters = 0
         var truncated = false
@@ -19,14 +30,34 @@ nonisolated enum LocalSQL {
     }
 
     static func run(_ source: String) -> String {
+        let result = execute(source)
+        return
+            (result.tables.flatMap { table in
+                table.rows.map { row in
+                    zip(table.headers, row).map { $0 + " = " + $1 }.joined(
+                        separator: "  |  "
+                    )
+                }
+            } + [result.message]).filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    static func execute(_ source: String, german: Bool = false) -> Result {
         guard source.utf8.count <= 512_000, !source.utf8.contains(0) else {
-            return "SQLITE_TOOBIG"
+            return Result(
+                message: german
+                    ? "SQL-Skript zu groß oder ungültig."
+                    : "Invalid or oversized SQL script."
+            )
         }
         var database: OpaquePointer?
         let status = sqlite3_open(":memory:", &database)
         defer { sqlite3_close(database) }
         guard status == SQLITE_OK, let database else {
-            return "SQLITE_CANTOPEN"
+            return Result(
+                message: german
+                    ? "Datenbank konnte nicht geöffnet werden."
+                    : "Could not open database."
+            )
         }
         sqlite3_limit(database, SQLITE_LIMIT_LENGTH, 1_000_000)
         sqlite3_limit(database, SQLITE_LIMIT_COLUMN, 100)
@@ -84,34 +115,67 @@ nonisolated enum LocalSQL {
                 guard let raw, let values, let names else { return 1 }
                 let state = Unmanaged<Output>.fromOpaque(raw)
                     .takeUnretainedValue()
-                guard state.lines.count < 200, state.characters < 40_000 else {
+                guard state.rowCount < 200, state.characters < 40_000 else {
                     state.truncated = true
                     return 1
                 }
                 var fields: [String] = []
+                var headers: [String] = []
                 for index in 0..<Int(count) {
                     let name = names[index].map { String(cString: $0) } ?? ""
                     let value =
                         values[index].map { String(cString: $0) } ?? "NULL"
-                    fields.append("\(name.prefix(100)) = \(value.prefix(500))")
+                    headers.append(String(name.prefix(100)))
+                    fields.append(String(value.prefix(500)))
+                    state.characters +=
+                        fields[index].count + headers[index].count
                 }
-                let row = fields.joined(separator: "  |  ")
-                state.characters += row.count
-                state.lines.append(row)
+                if state.tables.last?.headers != headers {
+                    state.tables.append(Table(headers: headers, rows: []))
+                }
+                state.tables[state.tables.count - 1].rows.append(fields)
+                state.rowCount += 1
                 return 0
             },
             context,
             nil
         )
+        var message = ""
         if output.truncated {
-            output.lines.append("…")
+            message = german ? "Ausgabe gekürzt." : "Output truncated."
         } else if result != SQLITE_OK {
-            output.lines.append(String(cString: sqlite3_errmsg(database)))
-        } else if output.lines.isEmpty {
-            output.lines.append(
-                "SQLite OK · changes = \(sqlite3_total_changes(database))"
-            )
+            let error = String(cString: sqlite3_errmsg(database))
+            if german {
+                switch error {
+                case "interrupted":
+                    message = "Abfrage wegen des Ausführungslimits gestoppt."
+                case "not authorized":
+                    message = "Dieser SQL-Befehl ist lokal gesperrt."
+                default:
+                    message = error.replacingOccurrences(
+                        of: "no such table:",
+                        with: "Tabelle nicht gefunden:"
+                    )
+                    .replacingOccurrences(
+                        of: "no such column:",
+                        with: "Spalte nicht gefunden:"
+                    )
+                    .replacingOccurrences(
+                        of: "syntax error",
+                        with: "Syntaxfehler"
+                    )
+                    .replacingOccurrences(of: "near ", with: "Bei ")
+                }
+            } else {
+                message = error
+            }
+        } else if output.rowCount == 0 {
+            let count = sqlite3_total_changes(database)
+            message =
+                german
+                ? "Keine Ergebniszeilen · Änderungen: \(count)"
+                : "No result rows · Changes: \(count)"
         }
-        return output.lines.joined(separator: "\n")
+        return Result(tables: output.tables, message: message)
     }
 }

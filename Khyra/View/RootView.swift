@@ -251,6 +251,12 @@ enum AppRoute: Hashable {
 
 struct WebPreviewScreen: View {
     @State private var width = 0
+    @State private var customWidth = "390"
+    @State private var rotated = false
+    @State private var dark = false
+    @State private var showConsole = true
+    @State private var sql: LocalSQL.Result?
+    private var german: Bool { model.resolvedAppLanguageCode == "de" }
     @State private var output: String?
     @State private var logs: [String] = []
     let model: EditorModel
@@ -258,7 +264,13 @@ struct WebPreviewScreen: View {
     var body: some View {
         Group {
             switch model.selectedLanguage.id {
-            case "sql", "json":
+            case "sql":
+                if let sql {
+                    SQLResults(result: sql, german: german)
+                } else {
+                    ProgressView()
+                }
+            case "json":
                 if let output {
                     ScrollView([.horizontal, .vertical]) {
                         Text(verbatim: output)
@@ -302,10 +314,18 @@ struct WebPreviewScreen: View {
         .task(id: model.activeCodeText) {
             let code = model.activeCodeText
             let language = model.selectedLanguage.id
-            guard language == "sql" || language == "json" else { return }
+            if language == "sql" {
+                sql = nil
+                let de = german
+                let result = await Task.detached {
+                    LocalSQL.execute(code, german: de)
+                }.value
+                if !Task.isCancelled { sql = result }
+                return
+            }
+            guard language == "json" else { return }
             output = nil
             let value = await Task.detached {
-                if language == "sql" { return LocalSQL.run(code) }
                 do {
                     let object = try JSONSerialization.jsonObject(
                         with: Data(code.utf8),
@@ -330,38 +350,173 @@ struct WebPreviewScreen: View {
     }
 
     private var webContent: some View {
-        VStack {
+        VStack(spacing: 8) {
             Picker("Viewport", selection: $width) {
                 Text("Auto").tag(0)
                 Text("320").tag(320)
                 Text("768").tag(768)
                 Text("1024").tag(1024)
+                Text(german ? "Eigene" : "Custom").tag(-1)
             }
             .pickerStyle(.segmented)
-            .padding(.horizontal)
-            GeometryReader { proxy in
-                ScrollView(.horizontal) {
-                    HTMLPreviewWebView(html: model.webPreviewHTML()) { line in
-                        logs = Array((logs + [line]).suffix(60))
-                    }
-                    .frame(
-                        width: width == 0 ? proxy.size.width : CGFloat(width),
-                        height: proxy.size.height
+            HStack {
+                if width == -1 {
+                    TextField("px", text: $customWidth)
+                        .keyboardType(.numberPad)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 76)
+                        .onChange(of: customWidth) {
+                            customWidth = String(
+                                customWidth.filter(\.isNumber).prefix(4)
+                            )
+                        }
+                }
+                Button {
+                    rotated.toggle()
+                } label: {
+                    Image(systemName: "rotate.right")
+                }
+                .accessibilityLabel(
+                    german ? "Ansicht drehen" : "Rotate Viewport"
+                )
+                Button {
+                    dark.toggle()
+                } label: {
+                    Image(systemName: dark ? "sun.max" : "moon")
+                }
+                .accessibilityLabel(
+                    german ? "Farbschema wechseln" : "Switch Color Scheme"
+                )
+                Spacer()
+                Button {
+                    showConsole.toggle()
+                } label: {
+                    Label(
+                        "JS (\(logs.count))",
+                        systemImage: showConsole ? "chevron.down" : "chevron.up"
                     )
                 }
             }
-            if !logs.isEmpty {
+            .buttonStyle(.bordered)
+            GeometryReader { proxy in
+                let available = proxy.size
+                let chosen =
+                    width == -1
+                    ? min(2560, max(240, Int(customWidth) ?? 390)) : width
+                let w = chosen == 0 ? max(1, available.width) : CGFloat(chosen)
+                let h =
+                    chosen == 0 ? max(1, available.height) : max(560, w * 1.33)
+                let viewport =
+                    rotated
+                    ? CGSize(width: h, height: w) : CGSize(width: w, height: h)
+                let scale = min(
+                    1,
+                    available.width / viewport.width,
+                    available.height / viewport.height
+                )
+                HTMLPreviewWebView(
+                    html: model.webPreviewHTML(),
+                    onLog: { line in
+                        logs = Array((logs + [line]).suffix(60))
+                    }
+                )
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .frame(width: viewport.width, height: viewport.height)
+                .scaleEffect(scale, anchor: .top)
+                .frame(
+                    width: available.width,
+                    height: available.height,
+                    alignment: .top
+                )
+                .clipped()
+            }
+            if showConsole && !logs.isEmpty {
                 ScrollView {
                     Text(verbatim: logs.joined(separator: "\n"))
                         .font(.system(.caption, design: .monospaced))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
                 }
-                .frame(maxHeight: 160)
-                .padding(.horizontal)
+                .frame(maxHeight: 110)
             }
         }
+        .padding(.horizontal, 10)
         .background(model.selectedTheme.background)
+    }
+}
+
+private struct SQLResults: View {
+    let result: LocalSQL.Result
+    let german: Bool
+    @State private var asText = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if !result.tables.isEmpty {
+                    Picker("SQLite", selection: $asText) {
+                        Text(german ? "Tabelle" : "Table").tag(false)
+                        Text("Text").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                ForEach(result.tables.indices, id: \.self) { index in
+                    let table = result.tables[index]
+                    let count = table.rows.count
+                    Text(
+                        german
+                            ? "\(count) \(count == 1 ? "Datensatz" : "Datensätze")"
+                            : "\(count) \(count == 1 ? "row" : "rows")"
+                    )
+                    .font(.subheadline.bold())
+                    ScrollView(.horizontal) {
+                        if asText {
+                            Text(
+                                verbatim: ([table.headers] + table.rows).map {
+                                    $0.joined(separator: "\t")
+                                }.joined(separator: "\n")
+                            )
+                            .textSelection(.enabled)
+                        } else {
+                            Grid(
+                                alignment: .leading,
+                                horizontalSpacing: 0,
+                                verticalSpacing: 0
+                            ) {
+                                cells(table.headers).bold().background(
+                                    .secondary.opacity(0.18)
+                                )
+                                ForEach(table.rows.indices, id: \.self) { row in
+                                    cells(table.rows[row]).background(
+                                        .secondary.opacity(
+                                            row.isMultiple(of: 2) ? 0.04 : 0.1
+                                        )
+                                    )
+                                }
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                    .font(.system(.callout, design: .monospaced))
+                }
+                if !result.message.isEmpty {
+                    Text(verbatim: result.message).textSelection(.enabled)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+        }
+    }
+
+    private func cells(_ values: [String]) -> some View {
+        GridRow {
+            ForEach(values.indices, id: \.self) { column in
+                Text(verbatim: values[column])
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(minWidth: 68, alignment: .leading)
+            }
+        }
     }
 }
 
@@ -399,6 +554,9 @@ struct HTMLPreviewWebView: UIViewRepresentable {
             let script = """
                 (() => {
                   let count = 0;
+                  const viewport = () => send('Viewport', window.innerWidth, '×', window.innerHeight);
+                  window.addEventListener('load', viewport);
+                  window.addEventListener('resize', viewport);
                   const send = (...args) => {
                     if (count++ < 100) window.webkit.messageHandlers.khyraConsole.postMessage(args.map(String).join(' ').slice(0, 1000));
                   };
@@ -425,6 +583,8 @@ struct HTMLPreviewWebView: UIViewRepresentable {
             configuration: configuration
         )
 
+        webView.overrideUserInterfaceStyle =
+            context.environment.colorScheme == .dark ? .dark : .light
         webView.navigationDelegate = context.coordinator
         webView.isOpaque = true
         webView.backgroundColor = .white
@@ -439,6 +599,8 @@ struct HTMLPreviewWebView: UIViewRepresentable {
         _ webView: WKWebView,
         context: Context
     ) {
+        webView.overrideUserInterfaceStyle =
+            context.environment.colorScheme == .dark ? .dark : .light
         guard context.coordinator.lastHTML != html else {
             return
         }
@@ -454,7 +616,14 @@ struct HTMLPreviewWebView: UIViewRepresentable {
             <!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
             <meta http-equiv="x-dns-prefetch-control" content="off">
             """
-        return policy + source
+        let normalized = source.replacingOccurrences(
+            of: #"(?i)<meta\s+[^>]*name\s*=\s*['"]?viewport\b[^>]*>"#,
+            with: "",
+            options: .regularExpression
+        )
+        return policy
+            + #"<meta name="viewport" content="width=device-width,initial-scale=1">"#
+            + normalized
     }
 
     final class Coordinator: NSObject, WKScriptMessageHandler,

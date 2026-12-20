@@ -40,6 +40,7 @@ struct ConsoleView: View {
     var onRestoreVersion: ((CodeVersion) -> Void)? = nil
     var onDeleteVersion: ((CodeVersion) -> Void)? = nil
     var onIssueSelect: ((LintIssue) -> Void)? = nil
+    var onFix: ((LintIssue) -> Void)? = nil
     var onOpenSheet: (() -> Void)? = nil
     var languageForVersion: ((CodeVersion) -> CodeLanguage)? = nil
 
@@ -88,6 +89,8 @@ struct ConsoleView: View {
                     Image(systemName: "terminal.fill")
                         .foregroundStyle(theme.accent)
                     Text(strings.terminal)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .font(
                             .system(
                                 size: 14,
@@ -180,7 +183,7 @@ struct ConsoleView: View {
 
     private var issuesContent: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
+            LazyVStack(alignment: .leading, spacing: 6) {
                 if issues.isEmpty {
                     ConsoleLine(
                         icon: "checkmark.circle.fill",
@@ -189,21 +192,36 @@ struct ConsoleView: View {
                     )
                 } else {
                     ForEach(issues) { issue in
-                        Button {
-                            onIssueSelect?(issue)
-                        } label: {
-                            ConsoleIssueRow(
-                                issue: issue,
-                                theme: theme,
-                                strings: strings
-                            )
+                        HStack {
+                            Button {
+                                onIssueSelect?(issue)
+                            } label: {
+                                ConsoleIssueRow(
+                                    issue: issue,
+                                    theme: theme,
+                                    strings: strings
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            if let onFix, issue.fix != nil {
+                                Button {
+                                    onFix(issue)
+                                } label: {
+                                    Image(systemName: "wrench.adjustable")
+                                        .frame(width: 40, height: 40)
+                                }
+                                .accessibilityLabel(
+                                    strings.line == "Zeile"
+                                        ? "Schnellkorrektur" : "Quick Fix"
+                                )
+                            }
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
         }
     }
 
@@ -354,25 +372,14 @@ struct ConsoleIssueRow: View {
                 .frame(width: 18)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(issue.severity.title(strings: strings))
-                    .font(
-                        .system(size: 10, weight: .heavy, design: .monospaced)
-                    )
-                    .foregroundStyle(issue.severity.color(in: theme))
-                Text("\(strings.line) \(issue.line)")
-                    .font(
-                        .system(size: 11, weight: .heavy, design: .monospaced)
-                    )
-                    .foregroundStyle(theme.selectedText)
-                Text(issue.message)
-                    .font(
-                        .system(
-                            size: 12,
-                            weight: .semibold,
-                            design: .monospaced
-                        )
-                    )
-                    .foregroundStyle(theme.secondaryText)
+                Text(
+                    "\(strings.line) \(issue.line) · \(issue.severity.title(strings: strings))"
+                )
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(issue.severity.color(in: theme))
+                Text(verbatim: issue.message)
+                    .font(.callout)
+                    .foregroundStyle(theme.primaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)

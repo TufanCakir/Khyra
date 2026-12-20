@@ -9,11 +9,19 @@ Khyra ist ein lokaler Code-Editor für iPhone und iPad. Projekte, Versionsständ
 3. Öffne für HTML, CSS und JavaScript die **Live-Vorschau**. Mit **⌘Return** öffnest du die große Vorschau.
 4. Markiere für eine KI-Bearbeitung einen Abschnitt und wähle im Menü **Auswahl mit KI**. Prüfe die Änderungen vor der Übernahme.
 
+## Hinweise für den Betatest
+
+- Auf dem iPhone und in schmalen Fenstern öffnet sich der Dateiexplorer über dem Editor. Tippe auf die abgedunkelte Fläche, um ihn zu schließen. In breiten iPad-Fenstern bleibt er neben dem Code.
+- Unter **Layout bearbeiten** lassen sich Editor und Konsole über den Systemgriff umsortieren. Bei geöffneter Konsole erscheinen die Meldungen nur dort. Bei eingeklappter Konsole können die Inline-Hinweise eingeblendet werden.
+- Ein Tipp auf eine Diagnose springt zur Fundstelle. Bei unterstützten Fehlern öffnet das Werkzeug-Symbol eine Schnellkorrektur mit Vorher-Nachher-Vergleich. Die Änderung erfolgt erst nach der Bestätigung. Khyra sichert den bisherigen Stand.
+- Das HTML-Beispiel `<h1>Hello World</h1` soll einen einzigen Hinweis auf das fehlende `>` zeigen. Der Linter behandelt das Tag für die weitere Analyse als abgeschlossen. Der lokale Linter arbeitet mit vereinfachten Sprachregeln und ersetzt keinen Compiler.
+- Für vergleichbare Tests mit einer Hand jeweils die Berührungen bis zum Ergebnis zählen, etwa für eine duplizierte Zeile, einen eingefügten Swift-Funktionsblock und einen geschlossenen HTML-Tag. Die App erfasst keine Nutzungsstatistik.
+
 ## 1. Tastatur und Eingabe
 
 Über der Tastatur erscheint eine horizontal verschiebbare Reihe mit Codezeichen. Die Vorgaben richten sich unter anderem nach Swift, Python, HTML, CSS und SQL. Unter **⌘ → Layout und Codezeichen** kannst du eine eigene Folge eingeben, etwa `{ ( [ : . = -> ? !`. Leerzeichen trennen die Tasten. Die ersten 24 Einträge werden angezeigt. **Automatisch je Sprache** setzt die Reihe zurück.
 
-Öffnende Klammern und Anführungszeichen in der Reihe schließen sich paarweise und können eine Auswahl umschließen. Die normale Texteingabe unterstützt automatische Einrückung und HTML-Abschlüsse. Die horizontalen Pfeiltasten wiederholen sich beim Gedrückthalten. Die vertikalen Pfeile stehen am Ende der Zeichenreihe.
+Öffnende Klammern und Anführungszeichen in der Reihe schließen sich paarweise und können eine Auswahl umschließen. Die normale Texteingabe unterstützt automatische Einrückung und HTML-Abschlüsse. Die horizontalen Pfeiltasten wiederholen sich beim Gedrückthalten. Die vertikalen Pfeile stehen am Ende der Zeichenreihe. Die Reihenfolge der Standardtasten berücksichtigt unter anderem Swift-Funktionsköpfe, offene HTML-Tags und CSS-Deklarationen. Eigene Tasten behalten ihre Reihenfolge.
 
 ## 2. Fokusmodus
 
@@ -27,6 +35,8 @@ Auf kompakten Bildschirmen ist der Fokusmodus standardmäßig aktiv. Beim Bearbe
 - **Entwurf fortsetzen** öffnet den letzten bearbeiteten Playground. Es gibt einen lokalen Entwurfsplatz. Änderungen in einem anderen Playground können ihn ersetzen. Speichere wichtige Entwürfe mit der Speichertaste als Projekt.
 - Lokale Projekte und Entwurf liegen derzeit in UserDefaults. Große Projekte sollten zusätzlich exportiert werden. Lokales Löschen entfernt keine separat exportierten Dateien.
 
+**Lokale Sicherung** — Öffne das Teilen-Menü des Editors und wähle **Lokale ZIP-Sicherung erstellen**. Erst danach kannst du die ZIP-Datei über das Systemmenü sichern. Unter `Project` liegen die exportierten Dateien. `Khyra.json` enthält den Projektstand, verfügbare lokale Versionen, installierte Erweiterungs-IDs und alle eigenen Snippet-Erweiterungen, auch deaktivierte. Das Archiv ist unverschlüsselt. Prüfe deshalb den Inhalt, bevor du es weitergibst. Ein automatischer ZIP-Rückimport ist noch nicht integriert.
+
 ## 4. Khyra AI und Agent
 
 Die App unterstützt ab iOS 26 das lokale Sprachmodell auf geeigneten Geräten mit aktivierter Apple Intelligence und verfügbarem Modell. Ältere Systeme behalten die Editorfunktionen. Der App-Target hat iOS 17 als Mindestversion.
@@ -35,15 +45,17 @@ Die App unterstützt ab iOS 26 das lokale Sprachmodell auf geeigneten Geräten m
 
 **Chat und Agent.** Die KI erhält Projektnamen, Sprach-IDs, Dateiliste, Ordner, einen Auszug der aktiven Datei und einen begrenzten Gesprächsverlauf. Ein lokales Lesewerkzeug kann weitere Dateiausschnitte über Index und Zeichenversatz holen. Ab iOS 27 fordert der Agent bei vorhandenen Dateien mindestens einen Werkzeugaufruf. Die Generierung kann fehlschlagen, wenn Modell oder Kontextfenster nicht ausreichen.
 
+Bei generierten Webprojekten prüft Khyra die erzeugte Startseite (bevorzugt `index.html`) auf Verweise zu erzeugten CSS- und JS-Dateien mit einfachen Dateinamen. Fehlende Einbindungen ergänzt es im Plan. Bei mehreren Seiten, Modulen oder externen Abhängigkeiten ist eine manuelle Prüfung nötig. Die deutsche Planübersicht nennt die betroffenen Dateien und Ordner sowie ergänzte Verknüpfungen.
+
 Der Agent schlägt Dateien und Ordner auf Projektebene vor. Prüfe den Plan vor der Bestätigung. Er kann gleichnamige Dateien ersetzen. Bei der Übernahme sind bis zu 12 Ordner und 20 Dateien vorgesehen. Khyra legt vor KI-Ersetzungen vorhandener Inhalte lokale Versionen an. Die Vorschau im Playground nutzt ein eigenes Editormodell. **Neuer Chat** setzt den laufenden Gesprächskontext zurück. Ein Projekt- oder Dateiwechsel kann diesen Kontext ebenfalls zurücksetzen.
 
 ## 5. Vervollständigung
 
-Nach einer Eingabepause von 750 ms fordert Khyra bei leerer Auswahl automatisch eine lokale Ergänzung an. Am Zeilenende erscheint die erste Zeile des Vorschlags in blasser Schrift direkt am Cursor, sofern Platz ist. Die Zeichenreihe zeigt auch mehrzeilige Vorschläge an. Du kannst die Automatik unter **⌘ → Layout und Codezeichen → Automatische KI-Vorschläge** abschalten. Für einen manuellen Vorschlag tippe auf das Funkensymbol. Khyra fordert lokal einen kurzen Vorschlag anhand des Codes vor und nach dem Cursor an. Der Vorschlag erscheint in der Leiste. Tippe darauf oder drücke **Tab**, um ihn einzufügen. **Verwerfen** bricht ab. Änderungen an Text, Auswahl oder Cursor machen den Vorschlag ungültig. Ohne KI-Vorschlag wechselt Tab zum nächsten Snippet-Platzhalter, übernimmt einen normalen Vorschlag oder rückt ein.
+Nach einer Eingabepause von 750 ms fordert Khyra bei leerer Auswahl automatisch eine lokale Ergänzung an. Am Dokumentende erscheinen bis zu drei Zeilen direkt am Cursor. Vor vorhandenem Code bleibt die Einblendung einzeilig, damit sie Folgezeilen nicht verdeckt. Bereits vorhandene Abschlüsse wie `</html>` werden aus Vorschlägen gefiltert. Die Zeichenreihe zeigt auch mehrzeilige Vorschläge an. Du kannst die Automatik unter **⌘ → Layout und Codezeichen → Automatische KI-Vorschläge** abschalten. Für einen manuellen Vorschlag tippe auf das Funkensymbol. Khyra fordert lokal einen kurzen Vorschlag anhand des Codes vor und nach dem Cursor an. Der Vorschlag erscheint in der Leiste. Tippe darauf, streiche über den Vorschlag nach rechts oder drücke **Tab**, um ihn einzufügen. **Verwerfen** bricht ab. Änderungen an Text, Auswahl oder Cursor machen den Vorschlag ungültig. Ohne KI-Vorschlag wechselt Tab zum nächsten Snippet-Platzhalter, übernimmt einen normalen Vorschlag oder rückt ein.
 
 ## 6. Web-Vorschau
 
-Aktiviere **Live Preview** im Mehr-Menü oder über **⌘K**. Die Ansicht aktualisiert sich nach rund 500 ms Eingabepause. **JS** zeigt die letzten 60 Konsolenmeldungen und Fehler. Die große Vorschau bietet automatische Breite sowie 320, 768 und 1024 Punkte. Breitere Ansichten lassen sich horizontal verschieben.
+Aktiviere **Live-Vorschau** im Mehr-Menü oder über **⌘K**. Die Ansicht aktualisiert sich nach rund 500 ms Eingabepause. **JS** zeigt die letzten 60 Konsolenmeldungen und Fehler. Die große Vorschau bietet automatische Breite, 320, 768 und 1024 CSS-Pixel sowie eigene Werte von 240 bis 2560. Khyra skaliert große Ansichten auf den verfügbaren Platz. Die einklappbare JS-Konsole meldet die echte Größe über `window.innerWidth` und `window.innerHeight`. Die Rotation tauscht Breite und Höhe. Das Farbschema beeinflusst Seiten mit `prefers-color-scheme`.
 
 Khyra kombiniert die HTML-, CSS- und JavaScript-Dateien im Projekt. Die WebKit-Vorschau verwendet einen flüchtigen Datenspeicher und erlaubt eingebettete Skripte und Styles. Eine Content Security Policy blockiert externe Ressourcen, Verbindungen und Frames. Die Navigation ist auf die lokale Vorschauseite beschränkt. Verwende für Bilder eingebettete Daten. Externe Skripte, APIs und CDNs stehen nicht zur Verfügung. Führe nur vertrauenswürdigen Code aus.
 
@@ -52,7 +64,9 @@ Khyra kombiniert die HTML-, CSS- und JavaScript-Dateien im Projekt. Die WebKit-V
 | Bedienung | Wirkung |
 |---|---|
 | Nach rechts oder links auf der Tastatur-Werkzeugleiste wischen | Einrücken oder ausrücken |
-| Aktuelle Zeilennummer in der Zeichenreihe antippen | Zeile markieren |
+| Auf der Zeilennummer in der Zeichenreihe horizontal streichen | Cursor in Zeichenschritten bewegen |
+| Zeilennummer am Rand gedrückt halten | Zeilenaktionen öffnen |
+| Zeilennummer am Rand oder in der Zeichenreihe antippen | Zeile markieren |
 | Zeilennummer gedrückt halten | Zeile kopieren oder duplizieren |
 | Mit zwei Fingern tippen | Letzte verfügbare Undo-Aktion ausführen |
 | Doppelt auf eine Klammer tippen | Zusammengehörenden Block auswählen |
@@ -73,7 +87,7 @@ Die Blockauswahl zählt verschachtelte Klammern desselben Typs. Zeichenketten un
 
 | Sprache | Was bei ⌘Return passiert |
 |---|---|
-| SQL | SQLite führt das aktuelle Skript in einer neuen Datenbank im Arbeitsspeicher aus und zeigt Zeilen oder Fehler an. |
+| SQL | SQLite führt das Skript in einer neuen In-Memory-Datenbank aus. Ergebnisse erscheinen als Tabelle mit Spaltennamen und Zeilenzahl. Die Textansicht erlaubt das Kopieren. |
 | JavaScript | WebKit führt eingebettetes JavaScript aus und zeigt Konsolenmeldungen unter der Webseite. |
 | HTML und CSS | WebKit rendert die lokale Seite. |
 | JSON | Der lokale Parser prüft die Syntax und zeigt formatiertes JSON oder eine Fehlermeldung. |
@@ -123,6 +137,10 @@ Wähle **Installieren**, tippe in einer Swift-Datei `xhello` und wähle den Vors
 | Sprachkatalog | `Khyra/Ressource/code.json` |
 
 **Geprüft im Entwicklungsdurchlauf**
+
+- iPhone-Simulator mit iOS 27.3. WebKit meldete 320, 768 und 1024 CSS-Pixel Breite. Nach dem Drehen wurden 1362 × 1024 gemeldet. Die SQLite-Vorlage zeigte Ada und Mira in Tabellen- und Textansicht.
+- Temporäre Prüfungen für HTML-Fehlerbehebung mit CRLF und Emoji in Zeile 8, doppelte HTML-Abschlüsse, CSS-/JS-Verknüpfungen, ZIP-Signatur und enthaltene Dateinamen sowie 10.000 HTML-Zeilen. WebKit meldete blockierte Anfragen für Fetch, Skripte, Stylesheets, Bilder und Frames. Das ist kein vollständiger Nachweis für alle Netzwerkpfade.
+- Der Editor bündelt Eingaben vor der Syntaxhervorhebung (90 ms), der Diagnose im Hintergrund (220 ms), der Web-Vorschau (500 ms) und automatischen KI-Anfragen (750 ms). Das sind Wartezeiten vor der Verarbeitung, keine gemessenen Antwortzeiten.
 
 - Erweiterungen im iPhone-Simulator öffnen, installieren, nach „Installiert“ filtern, entfernen und den Snippet-Editor öffnen. Separat geprüft wurden das Neuladen der lokalen Auswahl, sprachabhängige Vorschläge, eigene Snippets, Autokorrektur und JSON-Formatierung.
 - Xcode-Build und Prüfung der Xcode-Diagnosen.

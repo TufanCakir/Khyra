@@ -7,6 +7,7 @@
 
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct EditorWorkspaceView: View {
     let model: EditorModel
@@ -14,6 +15,13 @@ struct EditorWorkspaceView: View {
     @State private var snippetCursorLocation = 0
     @State private var snippetSelectionLength = 0
     @State private var showSavedToast = false
+    @State private var diagnostics: [LintIssue] = []
+    @State private var fixIssue: LintIssue?
+    private var german: Bool { model.resolvedAppLanguageCode == "de" }
+    private var overlayNavigator: Bool {
+        sizeClass == .compact || UIDevice.current.userInterfaceIdiom == .phone
+    }
+
     @State private var showConsoleSheet = false
     @State private var showCleanCodeConfirmation = false
     @State private var isEditorFocused = false
@@ -21,6 +29,7 @@ struct EditorWorkspaceView: View {
     @AppStorage("khyra.wideFocus") private var wideFocus = false
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var completion = MobileCompletion()
+    @State private var editBridge = MobileEditBridge()
     @State private var livePreview = false
     @State private var palette = false
     @State private var showExtensions = false
@@ -75,7 +84,7 @@ struct EditorWorkspaceView: View {
                 .ignoresSafeArea()
 
             HStack(spacing: 0) {
-                if model.showNavigator && !focused {
+                if model.showNavigator && !focused && !overlayNavigator {
                     ProjectNavigatorView(
                         model: model,
                         strings: model.appStrings,
@@ -87,6 +96,9 @@ struct EditorWorkspaceView: View {
                 }
 
                 VStack(spacing: 0) {
+                    if !focused && workspacePanels.first == .console {
+                        consolePanel
+                    }
                     if !focused {
                         LanguageTabsView(
                             languages: model.languageStore.languages,
@@ -96,7 +108,7 @@ struct EditorWorkspaceView: View {
                         )
                         EditorHeaderView(
                             language: model.selectedLanguage,
-                            issueCount: model.issues.count,
+                            issueCount: diagnostics.count,
                             lineCount: model.lineCount,
                             theme: model.selectedTheme,
                             strings: model.appStrings
@@ -131,7 +143,7 @@ struct EditorWorkspaceView: View {
                         theme: model.selectedTheme,
                         wrapsLongLines: wrapsLongLines,
                         fontSize: $editorFontSize,
-                        issues: model.issues,
+                        issues: diagnostics,
                         navigationID: model.editorNavigationID,
                         findRequestID: findRequestID,
                         onTab: {
@@ -146,6 +158,7 @@ struct EditorWorkspaceView: View {
                         },
                         onAIAction: openAIAction,
                         onFocusChange: { isEditorFocused = $0 },
+                        editBridge: editBridge,
                         inlineSuggestion: completion.suggestion,
                         documentID: model.selectedProjectItemID,
                         isGerman: model.resolvedAppLanguageCode == "de"
@@ -153,16 +166,23 @@ struct EditorWorkspaceView: View {
                     .background(model.selectedTheme.editorBackground)
 
                     if isEditorFocused {
-                        MobileKeyRow(model: model, completion: completion)
+                        MobileKeyRow(
+                            model: model,
+                            completion: completion,
+                            bridge: editBridge
+                        )
                     }
-                    if showsInlineDiagnostics && !focused {
+                    if showsInlineDiagnostics && !focused && !model.showConsole
+                    {
                         InlineDiagnosticsView(
-                            issues: model.issues,
+                            issues: diagnostics,
                             theme: model.selectedTheme,
                             isGerman: model.resolvedAppLanguageCode == "de",
                             onSelect: model.jumpToIssue,
                             onQuickFix: { issue in
-                                if !model.applyQuickFix(for: issue) {
+                                if issue.fix != nil {
+                                    fixIssue = issue
+                                } else {
                                     model.selectLine(for: issue)
                                     selectedAIAction = .repair
                                     showAISelection = true
@@ -176,46 +196,29 @@ struct EditorWorkspaceView: View {
                         )
                     }
 
-                    if !focused {
-                        if model.showConsole {
-                            ConsoleView(
-                                issues: model.issues,
-                                theme: model.selectedTheme,
-                                strings: model.appStrings,
-                                versions: model.codeVersions,
-                                currentCode: model.activeCode.wrappedValue,
-                                onToggle: {
-                                    withAnimation(.snappy) {
-                                        model.showConsole.toggle()
-                                    }
-                                },
-                                onSaveVersion: { name in
-                                    model.saveCodeVersion(title: name)
-                                    showSavedFeedback()
-                                },
-                                onRestoreVersion: { version in
-                                    model.restoreCodeVersion(version)
-                                    showSavedFeedback()
-                                },
-                                onDeleteVersion: model.deleteCodeVersion,
-                                onIssueSelect: model.jumpToIssue,
-                                onOpenSheet: { showConsoleSheet = true },
-                                languageForVersion: { version in
-                                    model.language(for: version.languageID)
-                                }
-                            )
-                            .frame(height: 178)
-                        } else {
-                            ConsoleCollapsedBar(
-                                theme: model.selectedTheme,
-                                strings: model.appStrings
-                            ) {
-                                withAnimation(.snappy) {
-                                    model.showConsole.toggle()
-                                }
-                            }
-                        }
+                    if !focused && workspacePanels.first != .console {
+                        consolePanel
                     }
+                }
+            }
+
+            if model.showNavigator && overlayNavigator {
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                    .onTapGesture { model.showNavigator = false }
+                GeometryReader { proxy in
+                    ProjectNavigatorView(
+                        model: model,
+                        strings: model.appStrings,
+                        onCreateSnippet: openNewSnippetEditor,
+                        onEditSnippet: openSnippetEditor
+                    )
+                    .frame(width: min(320, proxy.size.width * 0.84))
+                    .shadow(radius: 12)
+                    .transition(.move(edge: .leading))
+                }
+                .onChange(of: model.selectedProjectItemID) {
+                    model.showNavigator = false
                 }
             }
 
@@ -273,6 +276,13 @@ struct EditorWorkspaceView: View {
                 )
             }
         }
+        .modifier(
+            EditorDiagnostics(
+                model: model,
+                issues: $diagnostics,
+                selected: $fixIssue
+            )
+        )
         .foregroundStyle(model.selectedTheme.primaryText)
         .toolbar(
             isEditorFocused ? .hidden : .visible,
@@ -296,6 +306,14 @@ struct EditorWorkspaceView: View {
             }
             ToolbarItem(placement: .topBarLeading) {
                 Button {
+                    if overlayNavigator && !model.showNavigator {
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder),
+                            to: nil,
+                            from: nil,
+                            for: nil
+                        )
+                    }
                     withAnimation(.snappy) {
                         model.showNavigator.toggle()
                     }
@@ -411,8 +429,11 @@ struct EditorWorkspaceView: View {
                         )
                     }
 
-                    Toggle("Live Preview", isOn: $livePreview)
-                        .disabled(!model.supportsWebPreview)
+                    Toggle(
+                        german ? "Live-Vorschau" : "Live Preview",
+                        isOn: $livePreview
+                    )
+                    .disabled(!model.supportsWebPreview)
                     Toggle(isOn: focusBinding) {
                         Label(
                             model.resolvedAppLanguageCode == "de"
@@ -452,6 +473,7 @@ struct EditorWorkspaceView: View {
         }
         .sheet(item: $exportURLs) { urls in
             ProjectExportSheet(
+                model: model,
                 urls: urls,
                 isGerman: model.resolvedAppLanguageCode == "de",
                 theme: model.selectedTheme
@@ -483,12 +505,14 @@ struct EditorWorkspaceView: View {
                 case .console: showConsoleSheet = true
                 case .ai: openAIAction(.custom)
                 case .fix:
-                    if let issue = model.issues.first,
-                        !model.applyQuickFix(for: issue)
-                    {
-                        model.selectLine(for: issue)
-                        selectedAIAction = .repair
-                        showAISelection = true
+                    if let issue = model.issues.first {
+                        if issue.fix != nil {
+                            fixIssue = issue
+                        } else {
+                            model.selectLine(for: issue)
+                            selectedAIAction = .repair
+                            showAISelection = true
+                        }
                     }
                 case .layout: showLayoutCustomization = true
                 }
@@ -498,7 +522,7 @@ struct EditorWorkspaceView: View {
         }
         .sheet(isPresented: $showConsoleSheet) {
             ConsoleView(
-                issues: model.issues,
+                issues: diagnostics,
                 theme: model.selectedTheme,
                 strings: model.appStrings,
                 versions: model.codeVersions,
@@ -518,7 +542,12 @@ struct EditorWorkspaceView: View {
                     model.deleteCodeVersion(version)
                 },
                 onIssueSelect: { issue in
+                    showConsoleSheet = false
                     model.jumpToIssue(issue)
+                },
+                onFix: { issue in
+                    showConsoleSheet = false
+                    fixIssue = issue
                 },
                 languageForVersion: { version in
                     model.language(for: version.languageID)
@@ -543,7 +572,7 @@ struct EditorWorkspaceView: View {
                 WebPreviewScreen(model: model)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button(model.appStrings.cancel) {
+                            Button(german ? "Fertig" : "Done") {
                                 showRunPreview = false
                             }
                         }
@@ -570,6 +599,49 @@ struct EditorWorkspaceView: View {
             .preferredColorScheme(model.selectedTheme.preferredScheme)
         }
         .preferredColorScheme(model.selectedTheme.preferredScheme)
+    }
+
+    @ViewBuilder
+    private var consolePanel: some View {
+        if model.showConsole {
+            ConsoleView(
+                issues: diagnostics,
+                theme: model.selectedTheme,
+                strings: model.appStrings,
+                versions: model.codeVersions,
+                currentCode: model.activeCode.wrappedValue,
+                onToggle: {
+                    withAnimation(.snappy) {
+                        model.showConsole.toggle()
+                    }
+                },
+                onSaveVersion: { name in
+                    model.saveCodeVersion(title: name)
+                    showSavedFeedback()
+                },
+                onRestoreVersion: { version in
+                    model.restoreCodeVersion(version)
+                    showSavedFeedback()
+                },
+                onDeleteVersion: model.deleteCodeVersion,
+                onIssueSelect: model.jumpToIssue,
+                onFix: { fixIssue = $0 },
+                onOpenSheet: { showConsoleSheet = true },
+                languageForVersion: { version in
+                    model.language(for: version.languageID)
+                }
+            )
+            .frame(height: 178)
+        } else {
+            ConsoleCollapsedBar(
+                theme: model.selectedTheme,
+                strings: model.appStrings
+            ) {
+                withAnimation(.snappy) {
+                    model.showConsole.toggle()
+                }
+            }
+        }
     }
 
     private func openNewSnippetEditor() {
@@ -773,10 +845,19 @@ struct ProjectNavigatorView: View {
                         ProjectItemRow(
                             item: item,
                             isSelected: model.selectedProjectItemID == item.id,
-                            exportURL: model.exportURL(for: item),
+                            exportFile: SharedCodeFile(
+                                name: model.exportFileName(for: item),
+                                text: model.exportText(for: item)
+                            ),
                             theme: model.selectedTheme,
                             strings: strings,
-                            onSelect: { model.selectProjectItem(item) },
+                            onSelect: {
+                                model.selectProjectItem(item)
+                                if UIDevice.current.userInterfaceIdiom == .phone
+                                {
+                                    model.showNavigator = false
+                                }
+                            },
                             onRename: {
                                 renameItem = item
                                 renameText = item.name
@@ -1457,10 +1538,23 @@ struct SnippetRow: View {
     }
 }
 
+// Defer generating export data until the user actually chooses Share.
+nonisolated struct SharedCodeFile: Transferable {
+    let name: String
+    let text: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .plainText) { file in
+            Data(file.text.utf8)
+        }
+        .suggestedFileName { $0.name }
+    }
+}
+
 struct ProjectItemRow: View {
     let item: ProjectItem
     let isSelected: Bool
-    let exportURL: URL?
+    let exportFile: SharedCodeFile
     let theme: EditorTheme
     let strings: AppStrings
     let onSelect: () -> Void
@@ -1497,8 +1591,11 @@ struct ProjectItemRow: View {
                 Label(strings.rename, systemImage: "pencil")
             }
 
-            if item.kind == .file, let exportURL {
-                ShareLink(item: exportURL) {
+            if item.kind == .file {
+                ShareLink(
+                    item: exportFile,
+                    preview: SharePreview(exportFile.name)
+                ) {
                     Label(strings.export, systemImage: "square.and.arrow.up")
                 }
             }
@@ -1524,8 +1621,11 @@ struct ProjectItemRow: View {
             .tint(.blue)
         }
         .swipeActions(edge: .leading) {
-            if item.kind == .file, let exportURL {
-                ShareLink(item: exportURL) {
+            if item.kind == .file {
+                ShareLink(
+                    item: exportFile,
+                    preview: SharePreview(exportFile.name)
+                ) {
                     Label(strings.export, systemImage: "square.and.arrow.up")
                 }
                 .tint(.green)
@@ -1535,6 +1635,10 @@ struct ProjectItemRow: View {
 }
 
 private struct ProjectExportSheet: View {
+    let model: EditorModel
+    @State private var backup: URL?
+    @State private var preparing = false
+    @State private var failed = false
     let urls: ProjectExportURLs
     let isGerman: Bool
     let theme: EditorTheme
@@ -1542,43 +1646,98 @@ private struct ProjectExportSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 14) {
-                if let activeFileURL = urls.activeFileURL {
-                    ShareLink(item: activeFileURL) {
+            ScrollView {
+                VStack(spacing: 14) {
+                    if let activeFileURL = urls.activeFileURL {
+                        ShareLink(item: activeFileURL) {
+                            exportRow(
+                                title: isGerman
+                                    ? "Aktuelle Datei exportieren"
+                                    : "Export Current File",
+                                subtitle: activeFileURL.lastPathComponent,
+                                systemImage: "doc"
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    ShareLink(item: urls.projectURL) {
                         exportRow(
                             title: isGerman
-                                ? "Aktuelle Datei exportieren"
-                                : "Export Current File",
-                            subtitle: activeFileURL.lastPathComponent,
-                            systemImage: "doc"
+                                ? "Gesamtes Projekt exportieren"
+                                : "Export Entire Project",
+                            subtitle: isGerman
+                                ? "Ordnerstruktur und alle Dateien"
+                                : "Folder structure and all files",
+                            systemImage: "folder"
                         )
                     }
                     .buttonStyle(.plain)
-                }
 
-                ShareLink(item: urls.projectURL) {
-                    exportRow(
-                        title: isGerman
-                            ? "Gesamtes Projekt exportieren"
-                            : "Export Entire Project",
-                        subtitle: isGerman
-                            ? "Ordnerstruktur und alle Dateien"
-                            : "Folder structure and all files",
-                        systemImage: "folder"
+                    if let backup {
+                        ShareLink(item: backup) {
+                            exportRow(
+                                title: isGerman
+                                    ? "ZIP-Sicherung teilen"
+                                    : "Share ZIP Backup",
+                                subtitle: "Project + Khyra.json",
+                                systemImage: "doc.zipper"
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    } else if preparing {
+                        ProgressView()
+                    } else {
+                        Button {
+                            preparing = true
+                            failed = false
+                            Task {
+                                defer { preparing = false }
+                                do {
+                                    let data = try JSONEncoder().encode(
+                                        ProjectBackup(model: model)
+                                    )
+                                    let folder = urls.projectURL
+                                    backup = try await Task.detached {
+                                        try ProjectBackup.archive(
+                                            folder: folder,
+                                            metadata: data
+                                        )
+                                    }.value
+                                } catch { failed = true }
+                            }
+                        } label: {
+                            exportRow(
+                                title: isGerman
+                                    ? "Lokale ZIP-Sicherung erstellen"
+                                    : "Create Local ZIP Backup",
+                                subtitle: isGerman
+                                    ? "Projekt, Versionsverlauf und alle eigenen Erweiterungen"
+                                    : "Project, history and all custom extensions",
+                                systemImage: "archivebox"
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        if failed {
+                            Text(
+                                isGerman
+                                    ? "Sicherung fehlgeschlagen"
+                                    : "Backup failed"
+                            ).foregroundStyle(.red)
+                        }
+                    }
+
+                    Text(
+                        isGerman
+                            ? "Swift-Projekte enthalten zusätzlich eine Package.swift und lassen sich dadurch direkt als Swift Package in Xcode öffnen."
+                            : "Swift projects also include Package.swift, so they can be opened directly as a Swift Package in Xcode."
                     )
+                    .font(.caption)
+                    .foregroundStyle(theme.secondaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.plain)
-
-                Text(
-                    isGerman
-                        ? "Swift-Projekte enthalten zusätzlich eine Package.swift und lassen sich dadurch direkt als Swift Package in Xcode öffnen."
-                        : "Swift projects also include Package.swift, so they can be opened directly as a Swift Package in Xcode."
-                )
-                .font(.caption)
-                .foregroundStyle(theme.secondaryText)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
             }
-            .padding()
             .background(theme.background)
             .navigationTitle(isGerman ? "Exportieren" : "Export")
             .navigationBarTitleDisplayMode(.inline)
@@ -1635,9 +1794,8 @@ private final class CodeEditorUIKitTextView: UITextView {
                 suggestionLabel.isAccessibilityElement = false
                 addSubview(suggestionLabel)
             }
-            suggestionLabel.text = String(
-                inlineSuggestion.prefix { !$0.isNewline }
-            )
+            suggestionLabel.numberOfLines = 3
+            suggestionLabel.text = inlineSuggestion
             setNeedsLayout()
         }
     }
@@ -1659,13 +1817,27 @@ private final class CodeEditorUIKitTextView: UITextView {
         guard remaining > 30,
             caret.minX >= bounds.minX + textContainerInset.left
         else { return }
+        suggestionLabel.font = font
+        let availableHeight =
+            location == source.length
+            ? min(caret.height * 3, bounds.maxY - caret.minY) : caret.height
         suggestionLabel.frame = CGRect(
             x: caret.maxX + 2,
             y: caret.minY,
             width: remaining,
-            height: caret.height
+            height: max(
+                caret.height,
+                min(
+                    availableHeight,
+                    suggestionLabel.sizeThatFits(
+                        CGSize(
+                            width: remaining,
+                            height: .greatestFiniteMagnitude
+                        )
+                    ).height
+                )
+            )
         )
-        suggestionLabel.font = font
         suggestionLabel.textColor =
             textColor?.withAlphaComponent(0.55) ?? .secondaryLabel
         suggestionLabel.isHidden = false
@@ -1676,27 +1848,61 @@ private final class CodeEditorUIKitTextView: UITextView {
     private var markers: [Int: LintSeverity] = [:]
     private var numbers: [UILabel] = []
 
+    var numberColor = UIColor.secondaryLabel
+    private var lineSource = ""
+
+    @objc private func selectGutterLine(_ gesture: UIGestureRecognizer) {
+        let menu = gesture is UILongPressGestureRecognizer
+        guard gesture.state == (menu ? .began : .ended),
+            let label = numbers.first(where: {
+                !$0.isHidden && $0.frame.contains(gesture.location(in: gutter))
+            }),
+            lineStarts.indices.contains(label.tag), lineSource == text
+        else { return }
+        becomeFirstResponder()
+        selectedRange = NSRange(location: lineStarts[label.tag], length: 0)
+        onSelectLine?()
+        if menu { showLineMenu?(label.convert(label.bounds, to: self)) }
+    }
+
+    var showLineMenu: ((CGRect) -> Void)?
+
     func updateGutter(source: String, issues: [LintIssue]) {
         if gutter.superview == nil {
-            gutter.isUserInteractionEnabled = false
+            gutter.clipsToBounds = true
+            gutter.addGestureRecognizer(
+                UITapGestureRecognizer(
+                    target: self,
+                    action: #selector(selectGutterLine(_:))
+                )
+            )
+            gutter.addGestureRecognizer(
+                UILongPressGestureRecognizer(
+                    target: self,
+                    action: #selector(selectGutterLine(_:))
+                )
+            )
             addSubview(gutter)
         }
         // UIKit positions use UTF-16 offsets. Wrapped fragments share one line number.
-        let string = source as NSString
-        lineStarts = [0]
-        var offset = 0
-        while offset < string.length {
-            var end = 0
-            var contentEnd = 0
-            string.getLineStart(
-                nil,
-                end: &end,
-                contentsEnd: &contentEnd,
-                for: NSRange(location: offset, length: 0)
-            )
-            guard end > offset else { break }
-            if end > contentEnd { lineStarts.append(end) }
-            offset = end
+        if lineSource != source {
+            lineSource = source
+            let string = source as NSString
+            lineStarts = [0]
+            var offset = 0
+            while offset < string.length {
+                var end = 0
+                var contentEnd = 0
+                string.getLineStart(
+                    nil,
+                    end: &end,
+                    contentsEnd: &contentEnd,
+                    for: NSRange(location: offset, length: 0)
+                )
+                guard end > offset else { break }
+                if end > contentEnd { lineStarts.append(end) }
+                offset = end
+            }
         }
         markers = Dictionary(
             issues.map { ($0.line, $0.severity) },
@@ -1722,12 +1928,15 @@ private final class CodeEditorUIKitTextView: UITextView {
             height: bounds.height
         )
         gutter.backgroundColor = backgroundColor
+        gutter.layer.zPosition = 1
         guard
             let first = closestPosition(
                 to: CGPoint(x: textContainerInset.left, y: max(0, bounds.minY))
             )
         else { return }
-        let start = offset(from: beginningOfDocument, to: first)
+        let start =
+            bounds.minY <= textContainerInset.top
+            ? 0 : offset(from: beginningOfDocument, to: first)
         var low = 0
         var high = lineStarts.count
         while low + 1 < high {
@@ -1735,7 +1944,8 @@ private final class CodeEditorUIKitTextView: UITextView {
             if lineStarts[mid] <= start { low = mid } else { high = mid }
         }
         var used = 0
-        for line in low..<lineStarts.count {
+        for line in max(0, low - 1)..<lineStarts.count {
+            guard lineStarts[line] <= textStorage.length else { break }
             guard
                 let position = position(
                     from: beginningOfDocument,
@@ -1757,12 +1967,13 @@ private final class CodeEditorUIKitTextView: UITextView {
                 numbers.append(label)
             }
             let label = numbers[used]
+            label.tag = line
             let marker = markers[line + 1]
             label.text = (marker == nil ? "" : "● ") + String(line + 1)
             label.textColor =
                 marker == .error
                 ? .systemRed
-                : marker == .warning ? .systemOrange : .secondaryLabel
+                : marker == .warning ? .systemOrange : numberColor
             label.frame = CGRect(
                 x: 0,
                 y: caret.minY - bounds.minY,
@@ -1863,6 +2074,7 @@ struct CodeEditorTextView: UIViewRepresentable {
     let onTab: () -> Bool
     let onAIAction: (EditorAIAction) -> Void
     let onFocusChange: (Bool) -> Void
+    var editBridge: MobileEditBridge? = nil
     var inlineSuggestion = ""
     var documentID: UUID? = nil
     var isGerman = Locale.current.language.languageCode?.identifier == "de"
@@ -1870,6 +2082,7 @@ struct CodeEditorTextView: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         let textView = CodeEditorUIKitTextView()
         textView.delegate = context.coordinator
+        editBridge?.coordinator = context.coordinator
         textView.onToggleComment = { [weak coordinator = context.coordinator] in
             coordinator?.toggleCommentFromKeyboard()
         }
@@ -1887,6 +2100,16 @@ struct CodeEditorTextView: UIViewRepresentable {
         }
         textView.onSelectLine = { [weak coordinator = context.coordinator] in
             coordinator?.selectLineFromKeyboard()
+        }
+        let menu = UIEditMenuInteraction(delegate: context.coordinator)
+        textView.addInteraction(menu)
+        textView.showLineMenu = { [weak menu] rect in
+            menu?.presentEditMenu(
+                with: UIEditMenuConfiguration(
+                    identifier: nil,
+                    sourcePoint: CGPoint(x: rect.midX, y: rect.midY)
+                )
+            )
         }
         textView.onTab = { [weak coordinator = context.coordinator] in
             coordinator?.handleTab()
@@ -1923,6 +2146,7 @@ struct CodeEditorTextView: UIViewRepresentable {
 
     func updateUIView(_ textView: UITextView, context: Context) {
         let changedFile = context.coordinator.parent.documentID != documentID
+        guard changedFile || textView.markedTextRange == nil else { return }
         if changedFile {
             context.coordinator.recordScroll(textView)
             textView.undoManager?.removeAllActions()
@@ -1936,14 +2160,16 @@ struct CodeEditorTextView: UIViewRepresentable {
         }
         textView.backgroundColor = UIColor(theme.editorBackground)
         textView.tintColor = UIColor(theme.accent)
-        textView.font = .monospacedSystemFont(
-            ofSize: fontSize,
-            weight: .regular
-        )
+        if context.coordinator.lastFontSize != fontSize {
+            textView.font = .monospacedSystemFont(
+                ofSize: fontSize,
+                weight: .regular
+            )
+        }
         configureLineWrapping(for: textView)
         context.coordinator.updateKeyboardToolbar(theme: theme)
 
-        if textView.text != text
+        if changedFile || textView.text != text
             || context.coordinator.lastLanguageID != language.id
             || context.coordinator.lastThemeID != theme.id
             || context.coordinator.lastFontSize != fontSize
@@ -1955,9 +2181,13 @@ struct CodeEditorTextView: UIViewRepresentable {
             context.coordinator.lastFontSize = fontSize
             context.coordinator.lastIssues = issues
         }
+        let start = min(max(0, cursorLocation), textView.textStorage.length)
         let requestedSelection = NSRange(
-            location: cursorLocation,
-            length: selectionLength
+            location: start,
+            length: min(
+                max(0, selectionLength),
+                textView.textStorage.length - start
+            )
         )
         if textView.selectedRange != requestedSelection,
             NSMaxRange(requestedSelection) <= textView.text.utf16.count
@@ -2036,11 +2266,26 @@ struct CodeEditorTextView: UIViewRepresentable {
             )
         )
         applyIssueUnderlines(to: highlighted)
+        (textView as? CodeEditorUIKitTextView)?.numberColor = UIColor(
+            theme.secondaryText
+        )
         (textView as? CodeEditorUIKitTextView)?.updateGutter(
             source: text,
             issues: issues
         )
-        textView.attributedText = highlighted
+        if textView.text == text {
+            // Keep UIKit's typing undo history intact on style-only changes.
+            let storage = textView.textStorage
+            storage.beginEditing()
+            highlighted.enumerateAttributes(
+                in: NSRange(location: 0, length: highlighted.length)
+            ) { attributes, range, _ in
+                storage.setAttributes(attributes, range: range)
+            }
+            storage.endEditing()
+        } else {
+            textView.attributedText = highlighted
+        }
         textView.typingAttributes = [
             .font: UIFont.monospacedSystemFont(
                 ofSize: fontSize,
@@ -2057,9 +2302,9 @@ struct CodeEditorTextView: UIViewRepresentable {
     private func applyIssueUnderlines(to attributed: NSMutableAttributedString)
     {
         let source = text as NSString
-        for issue in issues {
-            var location = 0
-            var currentLine = 1
+        var location = 0
+        var currentLine = 1
+        for issue in issues.sorted(by: { $0.line < $1.line }) {
             while currentLine < issue.line && location < source.length {
                 let range = source.lineRange(
                     for: NSRange(location: location, length: 0)
@@ -2073,12 +2318,14 @@ struct CodeEditorTextView: UIViewRepresentable {
             let lineRange = source.lineRange(
                 for: NSRange(location: location, length: 0)
             )
-            let visibleLength = max(
-                0,
-                lineRange.length
-                    - (source.substring(with: lineRange).hasSuffix("\n")
-                        ? 1 : 0)
+            var contentEnd = 0
+            source.getLineStart(
+                nil,
+                end: nil,
+                contentsEnd: &contentEnd,
+                for: lineRange
             )
+            let visibleLength = max(0, contentEnd - lineRange.location)
             guard visibleLength > 0 else { continue }
             attributed.addAttributes(
                 [
@@ -2095,8 +2342,18 @@ struct CodeEditorTextView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, UITextViewDelegate,
-        UIGestureRecognizerDelegate
+        UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate
     {
+        func editMenuInteraction(
+            _ interaction: UIEditMenuInteraction,
+            menuFor configuration: UIEditMenuConfiguration,
+            suggestedActions: [UIMenuElement]
+        ) -> UIMenu? {
+            UIMenu(children: lineActionsMenu().children)
+        }
+
+        private var highlightTask: Task<Void, Never>?
+
         private static let htmlSelfClosingTags: Set<String> = {
             let tagNames =
                 "area base br col embed hr img input link meta param source track wbr"
@@ -2379,9 +2636,14 @@ struct CodeEditorTextView: UIViewRepresentable {
             guard let textView else { return }
             let source = textView.text as NSString
             let lineRange = source.lineRange(for: textView.selectedRange)
-            let visibleLength =
-                lineRange.length
-                - (source.substring(with: lineRange).hasSuffix("\n") ? 1 : 0)
+            var end = 0
+            source.getLineStart(
+                nil,
+                end: nil,
+                contentsEnd: &end,
+                for: lineRange
+            )
+            let visibleLength = max(0, end - lineRange.location)
             let selection = NSRange(
                 location: lineRange.location,
                 length: visibleLength
@@ -2739,6 +3001,16 @@ struct CodeEditorTextView: UIViewRepresentable {
             )
         }
 
+        func insertKey(_ replacement: String, selection: NSRange) {
+            guard let textView else { return }
+            replace(
+                range: textView.selectedRange,
+                with: replacement,
+                selection: selection,
+                in: textView
+            )
+        }
+
         private func replace(
             range: NSRange,
             with replacement: String,
@@ -2797,7 +3069,10 @@ struct CodeEditorTextView: UIViewRepresentable {
                     max(0, text.utf16.count - selection.location)
                 )
             )
-            textView.text = text
+            textView.textStorage.replaceCharacters(
+                in: NSRange(location: 0, length: textView.textStorage.length),
+                with: text
+            )
             textView.selectedRange = safeSelection
             parent.text = text
             parent.cursorLocation = safeSelection.location
@@ -3130,7 +3405,17 @@ struct CodeEditorTextView: UIViewRepresentable {
             parent.text = textView.text
             parent.cursorLocation = textView.selectedRange.location
             parent.selectionLength = textView.selectedRange.length
-            parent.applyHighlight(to: textView)
+            highlightTask?.cancel()
+            guard textView.markedTextRange == nil else { return }
+            highlightTask = Task { @MainActor [weak self, weak textView] in
+                do { try await Task.sleep(for: .milliseconds(90)) } catch {
+                    return
+                }
+                guard let self, let textView, textView.markedTextRange == nil,
+                    textView.text == self.parent.text
+                else { return }
+                self.parent.applyHighlight(to: textView)
+            }
             lastLanguageID = parent.language.id
             lastThemeID = parent.theme.id
         }
@@ -3251,7 +3536,16 @@ struct CodeEditorTextView: UIViewRepresentable {
             guard !Self.htmlSelfClosingTags.contains(tagName) else {
                 return nil
             }
-            return "</\(tagName)>"
+            let suffix = (source as NSString).substring(from: NSMaxRange(range))
+            let closing = "</\(tagName)>"
+            if suffix.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased().hasPrefix(closing)
+                || (["html", "body", "head"].contains(tagName)
+                    && suffix.localizedCaseInsensitiveContains(closing))
+            {
+                return nil
+            }
+            return closing
         }
 
         private func insert(
@@ -3260,20 +3554,15 @@ struct CodeEditorTextView: UIViewRepresentable {
             in textView: UITextView,
             range: NSRange
         ) {
-            guard let textRange = Range(range, in: textView.text) else {
-                return
-            }
-            var updatedText = textView.text ?? ""
-            updatedText.replaceSubrange(textRange, with: insertion)
-            textView.text = updatedText
-            textView.selectedRange = NSRange(
-                location: range.location + cursorOffset,
-                length: 0
+            replace(
+                range: range,
+                with: insertion,
+                selection: NSRange(
+                    location: range.location + cursorOffset,
+                    length: 0
+                ),
+                in: textView
             )
-            parent.text = updatedText
-            parent.cursorLocation = textView.selectedRange.location
-            parent.selectionLength = 0
-            parent.applyHighlight(to: textView)
         }
 
         private func openTagNameBeforeCursor(

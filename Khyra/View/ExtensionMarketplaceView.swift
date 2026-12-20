@@ -183,6 +183,9 @@ struct ExtensionMarketplaceView: View {
                         systemImage: active
                             ? "minus.circle" : "plus.circle.fill"
                     )
+                    .foregroundStyle(
+                        active ? Color.red : model.selectedTheme.accent
+                    )
                 }
                 .accessibilityLabel(action + " " + title)
                 .buttonStyle(.bordered)

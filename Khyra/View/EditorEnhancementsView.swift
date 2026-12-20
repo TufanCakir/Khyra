@@ -423,7 +423,7 @@ private struct InlineDiagnosticCard: View {
             Menu {
                 Button(action: onQuickFix) {
                     Label(
-                        isGerman ? "Quick Fix" : "Quick Fix",
+                        isGerman ? "Schnellkorrektur" : "Quick Fix",
                         systemImage: "bolt.fill"
                     )
                 }
@@ -516,19 +516,6 @@ struct EditorLayoutCustomizationView: View {
                                 panel.title(isGerman: isGerman),
                                 systemImage: panel.systemImage
                             )
-                            Spacer()
-                            Image(systemName: "line.3.horizontal")
-                                .foregroundStyle(.secondary)
-                        }
-                        .draggable(panel.rawValue)
-                        .dropDestination(for: String.self) { values, _ in
-                            guard let rawValue = values.first,
-                                let dragged = EditorWorkspacePanel(
-                                    rawValue: rawValue
-                                )
-                            else { return false }
-                            move(dragged, before: panel)
-                            return true
                         }
                     }
                     .onMove { source, destination in
@@ -557,18 +544,101 @@ struct EditorLayoutCustomizationView: View {
         }
     }
 
-    private func move(
-        _ dragged: EditorWorkspacePanel,
-        before target: EditorWorkspacePanel
-    ) {
-        guard dragged != target,
-            let source = panels.firstIndex(of: dragged),
-            let destination = panels.firstIndex(of: target)
-        else { return }
+}
 
-        var updated = panels
-        let item = updated.remove(at: source)
-        updated.insert(item, at: destination)
-        panels = updated
+struct EditorDiagnostics: ViewModifier {
+    let model: EditorModel
+    @Binding var issues: [LintIssue]
+    @Binding var selected: LintIssue?
+
+    private struct Input: Equatable {
+        let file: UUID?
+        let source: String
+        let language: String
+        let german: Bool
+    }
+
+    func body(content: Content) -> some View {
+        let input = Input(
+            file: model.selectedProjectItemID,
+            source: model.activeCodeText,
+            language: model.selectedLanguage.id,
+            german: model.resolvedAppLanguageCode == "de"
+        )
+        return
+            content
+            .task(id: input) {
+                do { try await Task.sleep(for: .milliseconds(220)) } catch {
+                    return
+                }
+                let result = await Task.detached(priority: .utility) {
+                    CodeLinter.lint(
+                        input.source,
+                        id: input.language,
+                        german: input.german
+                    )
+                }.value
+                guard !Task.isCancelled else { return }
+                issues = result
+            }
+            .onChange(of: input.file) {
+                issues = []
+                selected = nil
+            }
+            .sheet(item: $selected) { issue in
+                NavigationStack {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text(issue.message).font(.headline)
+                            if let fixed = CodeLinter.applyingQuickFix(
+                                issue,
+                                to: input.source,
+                                language: model.selectedLanguage
+                            ) {
+                                let old = line(input.source, issue.line)
+                                let new = line(fixed, issue.line)
+                                Text(verbatim: "− " + old).foregroundStyle(.red)
+                                Text(verbatim: "+ " + new).foregroundStyle(
+                                    .green
+                                )
+                                Button(
+                                    input.german
+                                        ? "Korrektur übernehmen" : "Apply Fix"
+                                ) {
+                                    if model.activeCodeText == input.source,
+                                        model.issues.contains(issue)
+                                    {
+                                        _ = model.applyQuickFix(for: issue)
+                                    }
+                                    selected = nil
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                        }
+                        .font(.system(.callout, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                    }
+                    .navigationTitle(
+                        input.german
+                            ? "Zeile \(issue.line) · Schnellkorrektur"
+                            : "Line \(issue.line) · Quick Fix"
+                    )
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        Button(model.appStrings.cancel) { selected = nil }
+                    }
+                }
+                .presentationDetents([.medium, .large])
+            }
+    }
+
+    private func line(_ text: String, _ number: Int) -> String {
+        let parts = text.split(
+            omittingEmptySubsequences: false,
+            whereSeparator: \.isNewline
+        )
+        return parts.indices.contains(number - 1)
+            ? String(parts[number - 1]) : ""
     }
 }

@@ -150,11 +150,14 @@ struct AppStrings: Codable {
             return .englishFallback
         }
 
-        let locale = Locale(identifier: languageCode)
+        let bundle =
+            Bundle.main.path(forResource: languageCode, ofType: "lproj")
+            .flatMap { Bundle(path: $0) } ?? .main
         for key in values.keys {
-            values[key] = String(
-                localized: String.LocalizationValue(key),
-                locale: locale
+            values[key] = bundle.localizedString(
+                forKey: key,
+                value: values[key],
+                table: nil
             )
         }
 

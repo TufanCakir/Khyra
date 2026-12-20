@@ -109,7 +109,7 @@ final class MobileCompletion {
             let prompt = """
                 Language: \(language)
                 Before cursor: \(source[..<range.lowerBound].suffix(2200))
-                After cursor: \(source[range.upperBound...].prefix(500))
+                After cursor: \(source[range.upperBound...].prefix(900))
                 """
             running = !automatic
             message = ""
@@ -124,13 +124,27 @@ final class MobileCompletion {
                         options: GenerationOptions(maximumResponseTokens: 140)
                     )
                     try Task.checkCancellation()
-                    let fragment = response.content
+                    let fragment = MobileEditing.filteredCompletion(
+                        response.content,
+                        before: String(
+                            source[..<range.lowerBound].suffix(1200)
+                        ),
+                        after: String(source[range.upperBound...]),
+                        language: language
+                    )
                     guard !fragment.contains("```"),
                         !fragment.trimmingCharacters(
                             in: .whitespacesAndNewlines
                         ).isEmpty
                     else {
-                        throw CancellationError()
+                        running = false
+                        if !automatic {
+                            message =
+                                german
+                                ? "Keine passende Ergänzung."
+                                : "No matching completion."
+                        }
+                        return
                     }
                     suggestion = fragment
                 } catch {
@@ -159,9 +173,17 @@ final class MobileCompletion {
     }
 }
 
+@MainActor
+final class MobileEditBridge {
+    weak var coordinator: CodeEditorTextView.Coordinator?
+}
+
 struct MobileKeyRow: View {
+
     let model: EditorModel
     let completion: MobileCompletion
+    let bridge: MobileEditBridge
+    @State private var lastStep = 0
     @AppStorage("khyra.autoComplete") private var automatic = true
     @State private var pending: Task<Void, Never>?
     @AppStorage("khyra.extraKeys") private var extraKeys = ""
@@ -177,8 +199,34 @@ struct MobileKeyRow: View {
         case "sql": defaults = "( , ; ' * ="
         default: defaults = "{ ( [ ; : . = \""
         }
-        return (extraKeys.isEmpty ? defaults : extraKeys).split(separator: " ")
-            .prefix(24).map(String.init)
+        if !extraKeys.isEmpty {
+            return extraKeys.split(separator: " ").prefix(24).map(String.init)
+        }
+        let source = model.activeCodeText as NSString
+        let end = min(max(0, model.cursorLocation), source.length)
+        let prefix = source.substring(
+            with: NSRange(location: max(0, end - 120), length: min(120, end))
+        )
+        let line =
+            prefix.split(separator: "\n", omittingEmptySubsequences: false).last
+            ?? ""
+        let first: [String]
+        switch model.selectedLanguage.id {
+        case "html"
+        where line.lastIndex(of: "<").map({ !line[$0...].contains(">") })
+            == true:
+            first = ["=", "\"", ">", "/>"]
+        case "swift" where line.contains("func "):
+            first = line.contains(")") ? ["->", "{"] : ["(", ":", ",", ")"]
+        case "swift" where line.hasSuffix(")"): first = [".", "{", "?"]
+        case "css" where line.contains(":"): first = [";", "%", "#"]
+        case "python" where line.hasPrefix("def "): first = ["(", ")", ":"]
+        default: first = []
+        }
+        return first
+            + defaults.split(separator: " ").map(String.init).filter {
+                !first.contains($0)
+            }
     }
 
     var body: some View {
@@ -198,6 +246,15 @@ struct MobileKeyRow: View {
                             .system(.caption, design: .monospaced)
                         )
                         .foregroundStyle(.secondary).lineLimit(3)
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 28).onEnded { value in
+                                if value.translation.width > 40
+                                    && abs(value.translation.height) < 24
+                                {
+                                    _ = completion.accept(model)
+                                }
+                            }
+                        )
                     }
                     Button("Tab") { _ = completion.accept(model) }
                 }
@@ -223,6 +280,33 @@ struct MobileKeyRow: View {
                     .frame(minWidth: 32, minHeight: 38)
                 }
                 .accessibilityLabel(german ? "Zeile auswählen" : "Select Line")
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 8).onChanged { gesture in
+                        let step = Int(gesture.translation.width / 10)
+                        let delta = step - lastStep
+                        guard delta != 0 else { return }
+                        lastStep = step
+                        let text = model.activeCodeText
+                        guard
+                            let range = Range(
+                                NSRange(
+                                    location: model.cursorLocation,
+                                    length: 0
+                                ),
+                                in: text
+                            )
+                        else { return }
+                        let limit = delta > 0 ? text.endIndex : text.startIndex
+                        let index =
+                            text.index(
+                                range.lowerBound,
+                                offsetBy: delta,
+                                limitedBy: limit
+                            ) ?? limit
+                        model.editorSelectionLength = 0
+                        model.cursorLocation = index.utf16Offset(in: text)
+                    }.onEnded { _ in lastStep = 0 }
+                )
                 .contextMenu {
                     Button(german ? "Zeile kopieren" : "Copy Line") {
                         selectLine()
@@ -383,6 +467,16 @@ struct MobileKeyRow: View {
         }
         let replacement =
             key + (closing == nil ? "" : model.selectedCode) + (closing ?? "")
+        if let coordinator = bridge.coordinator {
+            coordinator.insertKey(
+                replacement,
+                selection: NSRange(
+                    location: range.location + key.utf16.count,
+                    length: closing == nil ? 0 : range.length
+                )
+            )
+            return
+        }
         var text = model.activeCodeText
         text.replaceSubrange(selection, with: replacement)
         model.activeCodeText = text
@@ -523,10 +617,13 @@ struct LiveWebPanel: View {
     @State private var showLogs = false
 
     var body: some View {
-        let source = model.webPreviewHTML()
+        let source = model.documents
         VStack(spacing: 0) {
             HStack {
-                Text("Live Preview").font(.caption.bold())
+                Text(
+                    model.resolvedAppLanguageCode == "de"
+                        ? "Live-Vorschau" : "Live Preview"
+                ).font(.caption.bold())
                 Spacer()
                 Button("JS (\(logs.count))") { showLogs.toggle() }
                 Button {
@@ -562,12 +659,54 @@ struct LiveWebPanel: View {
                 return
             }
             logs = []
-            html = source
+            html = model.webPreviewHTML()
         }
     }
 }
 
 enum MobileEditing {
+    static func filteredCompletion(
+        _ fragment: String,
+        before: String,
+        after: String,
+        language: String
+    ) -> String {
+        var result = fragment
+        let suffix = after.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        if suffix.hasPrefix(trimmed) { return "" }
+        if language == "html" {
+            // Remove duplicate outer closers while retaining the useful part of a suggestion.
+            while let closing = result.range(
+                of: #"(?i)</(?:html|body|head)>\s*$"#,
+                options: .regularExpression
+            ) {
+                let tag = result[closing].trimmingCharacters(
+                    in: .whitespacesAndNewlines
+                )
+                guard
+                    suffix.localizedCaseInsensitiveContains(tag)
+                        || before.localizedCaseInsensitiveContains(tag)
+                else { break }
+                result.removeSubrange(closing)
+            }
+        }
+        if !suffix.isEmpty {
+            let tail = result.trimmingCharacters(in: .newlines)
+            guard !tail.isEmpty else { return "" }
+            for count in (1...max(1, min(160, tail.count, suffix.count)))
+                .reversed()
+            {
+                let overlap = tail.suffix(count)
+                guard count >= 3 || ")]};".contains(overlap) else { continue }
+                if suffix.hasPrefix(overlap) {
+                    return String(tail.dropLast(count))
+                }
+            }
+        }
+        return result
+    }
+
     static func block(in text: String, at caret: Int) -> NSRange? {
         let source = text as NSString
         let pairs = Array("()[]{}".utf16)

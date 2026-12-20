@@ -62,8 +62,12 @@ final class EditorModel {
         EditorTheme.all.first { $0.id == selectedThemeID } ?? .classicDark
     }
 
+    private static let germanStrings = AppStrings.load(languageCode: "de")
+    private static let englishStrings = AppStrings.load(languageCode: "en")
+
     var appStrings: AppStrings {
-        AppStrings.load(languageCode: resolvedAppLanguageCode)
+        resolvedAppLanguageCode == "de"
+            ? Self.germanStrings : Self.englishStrings
     }
 
     var resolvedAppLanguageCode: String {
@@ -106,7 +110,11 @@ final class EditorModel {
     }
 
     var issues: [LintIssue] {
-        CodeLinter.lint(activeCode.wrappedValue, language: selectedLanguage)
+        CodeLinter.lint(
+            activeCodeText,
+            language: selectedLanguage,
+            german: resolvedAppLanguageCode == "de"
+        )
     }
 
     var cleanCodePlan: CleanCodePlan {
@@ -149,13 +157,9 @@ final class EditorModel {
     }
 
     var lineCount: Int {
-        max(
-            1,
-            activeCode.wrappedValue.split(
-                separator: "\n",
-                omittingEmptySubsequences: false
-            ).count
-        )
+        activeCodeText.reduce(into: 1) { count, character in
+            if character.isNewline { count += 1 }
+        }
     }
 
     init() {
@@ -720,7 +724,7 @@ final class EditorModel {
         }
     }
 
-    private func exportFileName(for item: ProjectItem) -> String {
+    func exportFileName(for item: ProjectItem) -> String {
         let baseName = sanitizedExportName(item.name, fallback: "Untitled")
         guard URL(fileURLWithPath: baseName).pathExtension.isEmpty,
             let languageID = item.languageID,
@@ -764,7 +768,8 @@ final class EditorModel {
         let components = name.components(separatedBy: invalidCharacters)
         let result = components.joined(separator: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return result.isEmpty ? fallback : result
+        return result.isEmpty || result == "." || result == ".."
+            ? fallback : result
     }
 
     private func swiftModuleName(from name: String) -> String {
@@ -1243,7 +1248,7 @@ final class EditorModel {
                 return offset
             }
             offset += character.utf16.count
-            if character == "\n" {
+            if character.isNewline {
                 currentLine += 1
             }
         }
@@ -1957,5 +1962,58 @@ private struct ParsedSnippet {
             return $0.order < $1.order
         }
         return ParsedSnippet(text: output as String, tabStops: stops)
+    }
+}
+
+struct ProjectBackup: Encodable {
+    let project: SavedProject
+    let history: [String: [CodeVersion]]
+    let customExtensions: [ExtensionSnippet]
+    let installed: [String]
+
+    @MainActor
+    init(model: EditorModel) {
+        project = model.projectSnapshot
+        history = VersionStore.history(for: project.id)
+        customExtensions = ExtensionLibrary.shared.custom
+        installed = ExtensionLibrary.shared.installed.sorted()
+    }
+
+    // The coordinator creates a local ZIP snapshot of the staging directory.
+    nonisolated static func archive(folder: URL, metadata: Data) throws -> URL {
+        let manager = FileManager.default
+        let staging = manager.temporaryDirectory.appendingPathComponent(
+            UUID().uuidString,
+            isDirectory: true
+        )
+        try manager.createDirectory(
+            at: staging,
+            withIntermediateDirectories: true
+        )
+        defer { try? manager.removeItem(at: staging) }
+        try manager.copyItem(
+            at: folder,
+            to: staging.appendingPathComponent("Project", isDirectory: true)
+        )
+        try metadata.write(
+            to: staging.appendingPathComponent("Khyra.json"),
+            options: .atomic
+        )
+        let destination = folder.deletingLastPathComponent()
+            .appendingPathComponent("Khyra-\(UUID().uuidString).zip")
+        var coordinationError: NSError?
+        var copyError: Error?
+        NSFileCoordinator().coordinate(
+            readingItemAt: staging,
+            options: .forUploading,
+            error: &coordinationError
+        ) { snapshot in
+            do { try manager.copyItem(at: snapshot, to: destination) } catch {
+                copyError = error
+            }
+        }
+        if let error = coordinationError { throw error }
+        if let copyError { throw copyError }
+        return destination
     }
 }

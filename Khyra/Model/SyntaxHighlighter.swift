@@ -61,13 +61,14 @@ enum SyntaxHighlighter {
             )
         }
 
-        for keyword in language.keywords {
-            let escaped = NSRegularExpression.escapedPattern(for: keyword)
-            let pattern =
-                language.id == "html"
-                ? "(?<=<|\\s)\\b\(escaped)\\b" : "\\b\(escaped)\\b"
+        // Match all keywords in a single pass rather than scanning the document once per word.
+        if !language.keywords.isEmpty {
+            let alternatives = language.keywords.map(
+                NSRegularExpression.escapedPattern(for:)
+            ).joined(separator: "|")
+            let prefix = language.id == "html" ? "(?<=<|\\s)" : ""
             apply(
-                pattern: pattern,
+                pattern: prefix + "\\b(?:\(alternatives))\\b",
                 color: theme.keyword,
                 in: text,
                 attributed: attributed
@@ -77,14 +78,22 @@ enum SyntaxHighlighter {
         return attributed
     }
 
+    private static let expressions = NSCache<NSString, NSRegularExpression>()
+
     private static func apply(
         pattern: String,
         color: Color,
         in text: NSString,
         attributed: NSMutableAttributedString
     ) {
-        guard let expression = try? NSRegularExpression(pattern: pattern) else {
-            return
+        let expression: NSRegularExpression
+        if let cached = expressions.object(forKey: pattern as NSString) {
+            expression = cached
+        } else {
+            guard let compiled = try? NSRegularExpression(pattern: pattern)
+            else { return }
+            expressions.setObject(compiled, forKey: pattern as NSString)
+            expression = compiled
         }
         let range = NSRange(location: 0, length: text.length)
         expression.enumerateMatches(in: text as String, range: range) {
